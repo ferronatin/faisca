@@ -24,9 +24,6 @@ const HOME: &str = "https://www.tiktok.com/";
 /// Endpoint que entrega o lote inicial e o endereço do WebSocket.
 const FETCH: &str = "https://webcast.tiktok.com/webcast/im/fetch/";
 
-const MS_TOKEN_ALPHABET: &[u8; 64] =
-    b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-";
-
 /// Ajustes do assinador nativo.
 #[derive(Debug, Clone)]
 pub struct NativeConfig {
@@ -34,15 +31,36 @@ pub struct NativeConfig {
     pub cookie_ttl: Duration,
     /// Manda também `X-Gnarly` na URL (o site manda desde a versão 5 do SDK).
     pub x_gnarly: bool,
+    /// Cookies de uma sessão do `tiktok.com`, no formato `a=1; b=2`.
+    ///
+    /// Usados no lugar dos cookies de visitante colhidos na rede. Serve para
+    /// reaproveitar uma sessão que você já tenha (por exemplo, a de um
+    /// navegador aberto no site) sem refazer a coleta.
+    ///
+    /// Atenção: informar cookies não garante o lote inicial. O TikTok passou
+    /// a responder `200` com corpo vazio no `webcast/im/fetch` para conexões
+    /// sem identidade reconhecida, e o WebSocket `im-ws` recusa o `ttwid`
+    /// anônimo. Nesse caso, use o `EulerSigner`.
+    pub cookies: Option<String>,
     pub x_bogus: XBogusConfig,
     pub gnarly: XGnarlyConfig,
+}
+
+impl NativeConfig {
+    /// Usa os cookies de uma sessão real (veja [`NativeConfig::cookies`]).
+    pub fn with_cookies(mut self, cookies: impl Into<String>) -> Self {
+        self.cookies = Some(cookies.into());
+        self
+    }
 }
 
 impl Default for NativeConfig {
     fn default() -> Self {
         Self {
             cookie_ttl: Duration::from_secs(30 * 60),
-            x_gnarly: false,
+            // Desde a versão 5 o site só assina com X-Gnarly.
+            x_gnarly: true,
+            cookies: None,
             x_bogus: XBogusConfig::default(),
             gnarly: XGnarlyConfig::default(),
         }
@@ -106,7 +124,13 @@ impl NativeSigner {
     ///
     /// Serve também de teste de acesso: se isto falhar, o TikTok está
     /// bloqueando o IP ou exigindo captcha antes mesmo da assinatura.
+    ///
+    /// Se [`NativeConfig::cookies`] estiver preenchido, é ele que vale — e
+    /// nada é buscado na rede.
     pub async fn visitor_cookies(&self, user_agent: &str) -> Result<String> {
+        if let Some(cookies) = &self.config.cookies {
+            return Ok(cookies.clone());
+        }
         let mut guard = self.session.lock().await;
         if let Some(session) = guard.as_ref() {
             if session.obtained.elapsed() < self.config.cookie_ttl {
@@ -133,9 +157,6 @@ impl NativeSigner {
             return Err(Error::Sign(
                 "o TikTok não devolveu o cookie ttwid (bloqueio ou captcha?)".into(),
             ));
-        }
-        if !pairs.iter().any(|(name, _)| name == "msToken") {
-            pairs.push(("msToken".into(), ms_token()));
         }
 
         let header = cookie_header(&pairs);
@@ -173,24 +194,36 @@ impl NativeSigner {
                 .room_id,
         };
         let cookies = self.visitor_cookies(user_agent).await?;
+        let ms_token = cookie_value(&cookies, "msToken").unwrap_or_default();
 
-        let mut query = fetch_query(room_id, req.cursor.unwrap_or(""));
-        if self.config.x_gnarly {
+        let cursor = req.cursor.filter(|c| !c.is_empty()).unwrap_or("0");
+        let mut query = fetch_query(room_id, cursor, "0", &ms_token, user_agent);
+        // No formato atual a assinatura cobre a query *sem* X-Bogus nem
+        // X-Gnarly; o X-Bogus vai como o literal "1".
+        if self.config.x_gnarly || self.config.gnarly.version.is_current() {
             let token = x_gnarly(&query, "", user_agent, &self.config.gnarly);
             query.push_str("&X-Gnarly=");
             query.push_str(&token);
         }
-        let token = x_bogus(&query, user_agent, &self.config.x_bogus);
-        let url = format!("{FETCH}?{query}&X-Bogus={token}");
+        let query_bogus = if self.config.gnarly.version.is_current() {
+            "1".to_owned()
+        } else {
+            x_bogus(&query, user_agent, &self.config.x_bogus)
+        };
+        let url = format!("{FETCH}?{query}&X-Bogus={query_bogus}");
 
         let response = self
             .http
             .get(&url)
             .header("User-Agent", user_agent)
             .header("Cookie", &cookies)
-            .header("Referer", HOME)
+            .header("Referer", "https://www.tiktok.com/")
+            .header("Origin", "https://www.tiktok.com")
             .header("Accept", "application/protobuf,application/json")
             .header("Accept-Language", "en-US,en;q=0.9")
+            .header("Sec-Fetch-Site", "same-site")
+            .header("Sec-Fetch-Mode", "cors")
+            .header("Sec-Fetch-Dest", "empty")
             .send()
             .await?;
 
@@ -198,6 +231,17 @@ impl NativeSigner {
         let body: Bytes = response.bytes().await?;
         if status != 200 {
             return Err(Error::Sign(format!("status {status}: {}", json_message(&body))));
+        }
+        if body.is_empty() {
+            // O TikTok valida a assinatura mas não entrega o lote: sem uma
+            // identidade reconhecida (sessão de navegador) o `im/fetch`
+            // responde 200 com corpo vazio. A assinatura em si está certa.
+            return Err(Error::Sign(
+                "a assinatura foi aceita, mas o TikTok não devolveu o lote inicial: \
+                 o servidor exige uma sessão reconhecida. Use o modo padrão \
+                 (Euler Stream) ou informe cookies de um navegador aberto no site."
+                    .into(),
+            ));
         }
         if body.first() == Some(&b'{') {
             return Err(Error::Sign(json_message(&body)));
@@ -246,49 +290,64 @@ fn cookie_header(pairs: &[(String, String)]) -> String {
         .join("; ")
 }
 
-/// Parâmetros da chamada `webcast/im/fetch`, na ordem em que são assinados.
-fn fetch_query(room_id: u64, cursor: &str) -> String {
-    let rtt = format!("{:.3}", 100.0 + fastrand::f64() * 100.0);
+/// Valor de um cookie no cabeçalho `Cookie`.
+fn cookie_value(cookies: &str, name: &str) -> Option<String> {
+    cookies.split(';').find_map(|part| {
+        let (key, value) = part.trim().split_once('=')?;
+        (key == name).then(|| value.to_owned())
+    })
+}
+
+/// Parâmetros da chamada `webcast/im/fetch`, na ordem em que o site assina.
+fn fetch_query(
+    room_id: u64,
+    cursor: &str,
+    internal_ext: &str,
+    ms_token: &str,
+    user_agent: &str,
+) -> String {
+    // O site repete a versão completa do navegador aqui, sem o "Mozilla/".
+    let browser_version = user_agent.strip_prefix("Mozilla/").unwrap_or(user_agent);
     let mut query = url::form_urlencoded::Serializer::new(String::new());
     for (key, value) in [
-        ("aid", "1988"),
-        ("app_language", "en"),
-        ("app_name", "tiktok_web"),
-        ("browser_language", "en-US"),
-        ("browser_name", "Mozilla"),
-        ("browser_online", "true"),
-        ("browser_platform", "Win32"),
-        ("browser_version", "5.0 (Windows)"),
-        ("channel", "tiktok_web"),
-        ("cookie_enabled", "true"),
-        ("cursor", cursor),
+        ("version_code", "180800"),
         ("device_platform", "web"),
-        ("did_rule", "3"),
-        ("fetch_rule", "1"),
-        ("identity", "audience"),
-        ("internal_ext", "0"),
-        ("last_rtt", &rtt),
+        ("cookie_enabled", "true"),
+        ("screen_width", "1536"),
+        ("screen_height", "864"),
+        ("browser_language", "pt-BR"),
+        ("browser_platform", "Win32"),
+        ("browser_name", "Mozilla"),
+        ("browser_version", browser_version),
+        ("browser_online", "true"),
+        ("tz_name", "America/Sao_Paulo"),
+        ("ws_direct", "1"),
+        ("aid", "1988"),
+        ("app_name", "tiktok_web"),
         ("live_id", "12"),
-        ("resp_content_type", "protobuf"),
-        ("screen_height", "1080"),
-        ("screen_width", "1920"),
-        ("tz_name", "Europe/Berlin"),
         ("version_code", "270000"),
-        ("webcast_language", "en"),
+        ("app_language", "pt-BR"),
+        ("client_enter", "1"),
     ] {
         query.append_pair(key, value);
     }
     query.append_pair("room_id", &room_id.to_string());
-    query.finish()
-}
-
-/// `msToken` no formato do site: 107 caracteres base64url.
-fn ms_token() -> String {
-    let mut token = String::with_capacity(107);
-    for _ in 0..107 {
-        token.push(MS_TOKEN_ALPHABET[fastrand::usize(..MS_TOKEN_ALPHABET.len())] as char);
+    for (key, value) in [
+        ("identity", "audience"),
+        ("history_comment_count", "6"),
+        ("fetch_rule", "1"),
+        ("last_rtt", "-1"),
+        ("cursor", cursor),
+        ("internal_ext", internal_ext),
+        ("sup_ws_ds_opt", "1"),
+        ("resp_content_type", "protobuf"),
+        ("did_rule", "3"),
+        ("webcast_language", "pt-BR"),
+        ("msToken", ms_token),
+    ] {
+        query.append_pair(key, value);
     }
-    token
+    query.finish()
 }
 
 #[cfg(test)]
@@ -299,25 +358,20 @@ mod tests {
 
     #[test]
     fn query_tem_os_campos_obrigatorios() {
-        let query = fetch_query(735, "");
+        let query = fetch_query(735, "0", "0", "", UA);
         for field in [
             "aid=1988",
             "app_name=tiktok_web",
             "resp_content_type=protobuf",
             "room_id=735",
-            "cursor=",
+            "cursor=0",
+            "internal_ext=0",
+            "device_platform=web",
         ] {
             assert!(query.contains(field), "faltou {field} em {query}");
         }
-    }
-
-    #[test]
-    fn ms_token_tem_tamanho_do_site() {
-        let token = ms_token();
-        assert_eq!(token.len(), 107);
-        assert!(token
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-'));
+        // O `version_code` aparece duas vezes, como no site.
+        assert_eq!(query.matches("version_code=").count(), 2);
     }
 
     #[test]
@@ -332,6 +386,20 @@ mod tests {
 
         let pairs = header_cookies(&headers);
         assert_eq!(cookie_header(&pairs), "ttwid=def; msToken=xyz");
+    }
+
+    #[test]
+    fn cookies_informados_dispensam_a_rede() {
+        let informados = "ttwid=abc; msToken=xyz";
+        let signer =
+            NativeSigner::with_config(NativeConfig::default().with_cookies(informados));
+        assert_eq!(signer.config().cookies.as_deref(), Some(informados));
+        // Sem rede: `visitor_cookies` devolve o que foi informado.
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let devolvido = rt.block_on(signer.visitor_cookies(UA)).unwrap();
+        assert_eq!(devolvido, informados);
     }
 
     #[tokio::test]

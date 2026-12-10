@@ -112,9 +112,10 @@ fn frames_de_saida_sao_validos() {
     let er = WebcastPushFrame::decode(&frame::enter_room(42, 99)[..]).unwrap();
     assert_eq!(er.payload_type, "im_enter_room");
     let m = ImEnterRoomMessage::decode(er.payload).unwrap();
+    // O site manda só room_id, live_id e identity (o enter_unique_id não vai).
     assert_eq!(
         (m.room_id, m.enter_unique_id, m.live_id, m.identity.as_str()),
-        (42, 99, 12, "audience")
+        (42, 0, 12, "audience")
     );
 
     let ack = WebcastPushFrame::decode(&frame::ack(5, "abc")[..]).unwrap();

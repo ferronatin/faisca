@@ -31,7 +31,7 @@ cargo run --release --example basico -- usuario_que_esta_ao_vivo
 | Modo | Como usar | Precisa de |
 |---|---|---|
 | **Direto** (padrão) | `LiveClient::builder("usuario")` | Nada. Usa o servidor de assinatura público do Euler Stream, sem chave (uma chave opcional só aumenta o limite) |
-| **Nativo** | `LiveClient::builder("usuario").native()` | Nada. A Faísca gera o `X-Bogus`/`X-Gnarly` sozinha, com a feature `native` |
+| **Nativo** | `LiveClient::builder("usuario").native()` | Nada. A Faísca gera o `X-Gnarly` sozinha, com a feature `native` (veja os limites abaixo) |
 | **Navegador** | `LiveClient::builder("usuario").browser()` | Só um Chrome, Edge, Chromium ou Brave instalado. **Nenhum serviço de terceiros** |
 
 No modo navegador, a Faísca abre a live num Chrome sem janela. Quem conversa com o TikTok é o próprio site oficial, como para qualquer pessoa assistindo, e a Faísca só lê os frames do WebSocket pelo DevTools e os decodifica. Os eventos e a contagem de presentes são os mesmos do modo direto.
@@ -53,9 +53,9 @@ cargo run --release --example navegador -- usuario_que_esta_ao_vivo
 
 O Chrome é encontrado sozinho (Windows, macOS e Linux) ou pela variável `FAISCA_CHROME`. Ele é fechado, e o perfil temporário apagado, quando a conexão termina.
 
-## Assinatura local: X-Bogus e X-Gnarly
+## Assinatura local: X-Gnarly
 
-Com a feature `native`, a Faísca assina as próprias requisições — sem servidor, sem chave, sem navegador:
+Com a feature `native`, a Faísca gera a assinatura das requisições sozinha — sem servidor de assinatura e sem chave:
 
 ```toml
 faisca = { version = "0.1", features = ["native"] }
@@ -77,11 +77,30 @@ let gnarly = x_gnarly(query, "", user_agent, &XGnarlyConfig::default());
 
 O que está aqui, em Rust puro:
 
-- **X-Bogus** — 28 caracteres (`DFS…`): dois MD5 da query, dois do corpo, um do user agent passado por RC4 e base64, o relógio em segundos e a constante da versão, tudo passado por RC4 e um alfabeto próprio.
-- **X-Gnarly** — token longo (`M…`): registro binário com MD5 da query, do corpo e do UA, relógio em milissegundos e versão do SDK (5.1.0, 5.1.1 ou 5.1.2), cifrado com ChaCha e chave aleatória embutida no próprio token.
-- **Cookies de visitante** — `ttwid` e `msToken` vêm de `tiktok.com` e são reaproveitados por 30 minutos; sem `ttwid`, a assinatura nem é tentada.
+- **X-Gnarly** — o token que vale hoje: registro binário com MD5 da query, do corpo e do UA, relógio em milissegundos e versão do SDK (5.3.3), cifrado com ChaCha e chave aleatória embutida no próprio token.
+- **X-Bogus** — 28 caracteres (`DFS…`): dois MD5 da query, dois do corpo, um do user agent passado por RC4 e base64. Continua sendo gerado, mas o formato atual do site vai só com o literal `1` nesse campo: o TikTok parou de validá-lo.
+- **Cookies de visitante** — `ttwid` e `msToken` vêm de `tiktok.com` e são reaproveitados por 30 minutos.
 
-Como os dois algoritmos são cópias de código ofuscado do site, eles mudam quando o TikTok muda o SDK. A defesa é o que já está no repositório: `tests/assinatura.rs` guarda vetores gerados com relógio e sementes fixos, e os testes unitários de `src/sign/` cobrem cada peça (MD5, RC4, base64, ChaCha). Se o TikTok mudar, esses testes continuam passando e a falha aparece como recusa da assinatura na conexão — aí é trocar a constante de versão em `XBogusConfig::magic` ou em `XGnarlyConfig::version`.
+### O limite do modo nativo
+
+A assinatura em si está correta e é aceita: com o token certo o servidor responde `200`; com token ou `msToken` errados, `403`. O que o modo nativo **não** consegue hoje é a identidade que o TikTok passou a exigir:
+
+- o `webcast/im/fetch` devolve `200` com corpo vazio para conexões sem sessão reconhecida, mesmo com cookies de um navegador real;
+- o WebSocket da live (`im-ws`) recusa o `ttwid` obtido de forma anônima (`authentication failed`), embora aceite o de um navegador.
+
+Se você já tem os cookies de uma sessão do `tiktok.com`, dá para informá-los e evitar a coleta anônima:
+
+```rust
+let mut live = LiveClient::builder("usuario")
+    .native_cookies("ttwid=...; msToken=...")
+    .build()?
+    .connect()
+    .await?;
+```
+
+Sem esses cookies, use o modo padrão (Euler Stream), que resolve a identidade do lado do servidor.
+
+Como os algoritmos são cópias de código ofuscado do site, eles mudam quando o TikTok muda o SDK. A defesa é o que já está no repositório: `tests/assinatura.rs` guarda vetores gerados com relógio e sementes fixos, e os testes unitários de `src/sign/` cobrem cada peça (MD5, RC4, base64, ChaCha). Se o TikTok mudar, esses testes continuam passando e a falha aparece como recusa da assinatura na conexão — aí é trocar a constante de versão em `XBogusConfig::magic` ou em `XGnarlyConfig::version`.
 
 ```bash
 cargo run --release --example assinatura --features native
@@ -157,7 +176,7 @@ println!("{:?}", live.stats());                  // presentes, diamantes, duplic
 **Modo direto:**
 
 1. Descobre a sala (room id) e se o usuário está ao vivo direto no site do TikTok (API e, se falhar, o HTML da página).
-2. Pede a URL assinada do WebSocket a um servidor de assinatura. O padrão é o [Euler Stream](https://www.eulerstream.com), o mesmo das outras bibliotecas, que tem plano gratuito. Dá para usar outro implementando o trait `Signer` — inclusive o [`NativeSigner`](#assinatura-local-x-bogus-e-x-gnarly), que gera `X-Bogus`/`X-Gnarly` localmente.
+2. Pede a URL assinada do WebSocket a um servidor de assinatura. O padrão é o [Euler Stream](https://www.eulerstream.com), o mesmo das outras bibliotecas, que tem plano gratuito. Dá para usar outro implementando o trait `Signer` - inclusive o [`NativeSigner`](#assinatura-local-x-gnarly), que gera `X-Gnarly` localmente.
 3. Conecta, entra na sala, manda heartbeat a cada 10 s e ACK quando o servidor pede.
 4. Cada frame: gzip → protobuf → remove duplicatas → rastreia combos → `Event`.
 

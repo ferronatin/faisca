@@ -7,7 +7,7 @@
 //! trocado, sempre começando em `M`.
 
 use super::crypto::{
-    base64_blocks, big_endian_prefix, compact_bytes, md5_hex, now_millis,
+    base64, base64_blocks, big_endian_prefix, compact_bytes, md5_hex, now_millis,
 };
 
 /// Alfabeto próprio do X-Gnarly (65 posições, a última é preenchimento).
@@ -42,6 +42,9 @@ pub enum GnarlyVersion {
     V5_1_0,
     V5_1_1,
     V5_1_2,
+    /// Formato atual do site: 17 campos, incluindo contadores e dois inteiros
+    /// aleatórios. O `X-Bogus` deixou de existir e vai como o literal `1`.
+    V5_3_3,
 }
 
 impl GnarlyVersion {
@@ -51,16 +54,24 @@ impl GnarlyVersion {
             Self::V5_1_0 => "5.1.0",
             Self::V5_1_1 => "5.1.1",
             Self::V5_1_2 => "5.1.2",
+            Self::V5_3_3 => "5.3.3",
         }
     }
 
-    /// Rótulo do campo 10 (`None` na 5.1.0, que não manda esse campo).
+    /// Rótulo do campo 10 nos formatos antigos (`None` na 5.1.0, que não
+    /// manda esse campo).
     fn build_tag(self) -> Option<&'static str> {
         match self {
             Self::V5_1_0 => None,
             Self::V5_1_1 => Some("1.0.0.314"),
             Self::V5_1_2 => Some("1.0.0.316"),
+            Self::V5_3_3 => None,
         }
+    }
+
+    /// `true` no formato de 17 campos (5.1.3 em diante).
+    pub fn is_current(self) -> bool {
+        matches!(self, Self::V5_3_3)
     }
 }
 
@@ -70,6 +81,15 @@ pub struct XGnarlyConfig {
     /// Valor de "canvas" que o site manda (campo 7).
     pub canvas_value: u32,
     pub version: GnarlyVersion,
+    /// Classe do endpoint (campo 2). 14 é o valor do `webcast/im/fetch`; 12
+    /// aparece em APIs de conta e 4 em `/api/post/...`.
+    pub ubcode: u32,
+    /// Versão do `webmssdk` anunciada no campo 10 (só no formato atual).
+    pub sdk_version: &'static str,
+    /// Contadores de requisições (campos 12 e 13). O site manda um valor por
+    /// aba (pode passar de 30); o TikTok parece checar só se faz sentido, não
+    /// o número exato.
+    pub counters: (u32, u32),
     /// Relógio em milissegundos. `None` usa a hora atual.
     pub timestamp_ms: Option<u64>,
     /// Sementes do gerador, só para reproduzir um token em teste.
@@ -80,7 +100,10 @@ impl Default for XGnarlyConfig {
     fn default() -> Self {
         Self {
             canvas_value: 1_938_040_196,
-            version: GnarlyVersion::V5_1_2,
+            version: GnarlyVersion::V5_3_3,
+            ubcode: 14,
+            sdk_version: "1.0.0.422",
+            counters: (9, 10),
             timestamp_ms: None,
             seeds: None,
         }
@@ -95,53 +118,10 @@ enum Field {
 /// Assinatura X-Gnarly para uma query string.
 pub fn x_gnarly(query: &str, body: &str, user_agent: &str, config: &XGnarlyConfig) -> String {
     let timestamp_ms = config.timestamp_ms.unwrap_or_else(now_millis);
+    let current = config.version.is_current();
 
-    // Campos na ordem em que entram no registro.
-    let mut fields: Vec<(u8, Field)> = Vec::with_capacity(13);
-    fields.push((1, Field::Int(1)));
-    fields.push((2, Field::Int(14)));
-    fields.push((3, Field::Str(md5_hex(query.as_bytes()))));
-    fields.push((4, Field::Str(md5_hex(body.as_bytes()))));
-    fields.push((5, Field::Str(md5_hex(user_agent.as_bytes()))));
-    fields.push((6, Field::Int((timestamp_ms / 1000) as u32)));
-    fields.push((7, Field::Int(config.canvas_value)));
-    fields.push((8, Field::Int((timestamp_ms % 2_147_483_648) as u32)));
-    fields.push((9, Field::Str(config.version.as_str().to_owned())));
-
-    if let Some(tag) = config.version.build_tag() {
-        fields.push((10, Field::Str(tag.to_owned())));
-        fields.push((11, Field::Int(1)));
-        let mut checksum = 0u32;
-        for (_, value) in &fields {
-            checksum ^= match value {
-                Field::Int(n) => *n,
-                Field::Str(s) => big_endian_prefix(s),
-            };
-        }
-        fields.push((12, Field::Int(checksum)));
-    }
-
-    // XOR só dos campos inteiros, e esse valor entra como campo 0 no fim.
-    let mut final_checksum = 0u32;
-    for (_, value) in &fields {
-        if let Field::Int(n) = value {
-            final_checksum ^= *n;
-        }
-    }
-    fields.push((0, Field::Int(final_checksum)));
-
-    let mut payload: Vec<u8> = Vec::with_capacity(160);
-    payload.push(fields.len() as u8);
-    for (key, value) in &fields {
-        payload.push(*key);
-        let bytes = match value {
-            Field::Int(n) => compact_bytes(*n),
-            Field::Str(s) => s.as_bytes().to_vec(),
-        };
-        payload.extend(compact_bytes(bytes.len() as u32));
-        payload.extend(bytes);
-    }
-
+    // Chave e rodadas saem do gerador do SDK. No formato atual ele também
+    // fornece os três inteiros aleatórios dos campos 14, 15 e 16.
     let mut prng = GnarlyPrng::new(timestamp_ms, config.seeds);
     let mut key_words = [0u32; 12];
     let mut key_bytes: Vec<u8> = Vec::with_capacity(48);
@@ -153,6 +133,85 @@ pub fn x_gnarly(query: &str, body: &str, user_agent: &str, config: &XGnarlyConfi
         key_bytes.extend_from_slice(&value.to_le_bytes());
     }
     let rounds = rounds + 5;
+
+    let mut fields: Vec<(u8, Field)> = Vec::with_capacity(17);
+    if current {
+        // Formato de 17 campos do webmssdk 5.3.x. O campo 1 virou a
+        // constante 65, o 2 é a classe do endpoint e o 10 é a versão do SDK.
+        let low16 = prng.next_word() & 0xFFFF;
+        let random_15 = prng.next_word();
+        let random_16 = prng.next_word();
+        fields.push((1, Field::Int(65)));
+        fields.push((2, Field::Int(config.ubcode)));
+        fields.push((3, Field::Str(md5_hex(query.as_bytes()))));
+        fields.push((4, Field::Str(md5_hex(body.as_bytes()))));
+        fields.push((5, Field::Str(md5_hex(user_agent.as_bytes()))));
+        fields.push((6, Field::Int((timestamp_ms / 1000) as u32)));
+        fields.push((7, Field::Int(config.canvas_value)));
+        fields.push((8, Field::Int((timestamp_ms % 2_147_483_648) as u32)));
+        fields.push((9, Field::Str(config.version.as_str().to_owned())));
+        fields.push((10, Field::Str(config.sdk_version.to_owned())));
+        fields.push((11, Field::Int(1)));
+        fields.push((12, Field::Int(config.counters.0)));
+        fields.push((13, Field::Int(config.counters.1)));
+        fields.push((14, Field::Int((65 << 16) | low16)));
+        fields.push((15, Field::Int(random_15)));
+        fields.push((16, Field::Int(random_16)));
+    } else {
+        fields.push((1, Field::Int(1)));
+        fields.push((2, Field::Int(14)));
+        fields.push((3, Field::Str(md5_hex(query.as_bytes()))));
+        fields.push((4, Field::Str(md5_hex(body.as_bytes()))));
+        fields.push((5, Field::Str(md5_hex(user_agent.as_bytes()))));
+        fields.push((6, Field::Int((timestamp_ms / 1000) as u32)));
+        fields.push((7, Field::Int(config.canvas_value)));
+        fields.push((8, Field::Int((timestamp_ms % 2_147_483_648) as u32)));
+        fields.push((9, Field::Str(config.version.as_str().to_owned())));
+
+        if let Some(tag) = config.version.build_tag() {
+            fields.push((10, Field::Str(tag.to_owned())));
+            fields.push((11, Field::Int(1)));
+            let mut checksum = 0u32;
+            for (_, value) in &fields {
+                checksum ^= match value {
+                    Field::Int(n) => *n,
+                    Field::Str(s) => big_endian_prefix(s),
+                };
+            }
+            fields.push((12, Field::Int(checksum)));
+        }
+    }
+
+    // XOR só dos campos inteiros, e esse valor entra como campo 0 no fim.
+    let mut final_checksum = 0u32;
+    for (_, value) in &fields {
+        if let Field::Int(n) = value {
+            final_checksum ^= *n;
+        }
+    }
+    fields.push((0, Field::Int(final_checksum)));
+
+    let mut payload: Vec<u8> = Vec::with_capacity(200);
+    payload.push(fields.len() as u8);
+    for (key, value) in &fields {
+        payload.push(*key);
+        let bytes = match value {
+            Field::Int(n) => {
+                if current {
+                    minimal_bytes(*n)
+                } else {
+                    compact_bytes(*n)
+                }
+            }
+            Field::Str(s) => s.as_bytes().to_vec(),
+        };
+        if current {
+            payload.extend_from_slice(&(bytes.len() as u16).to_be_bytes());
+        } else {
+            payload.extend(compact_bytes(bytes.len() as u32));
+        }
+        payload.extend(bytes);
+    }
 
     let mut state = [0u32; 16];
     state[..4].copy_from_slice(&CHACHA_SEED);
@@ -175,7 +234,23 @@ pub fn x_gnarly(query: &str, body: &str, user_agent: &str, config: &XGnarlyConfi
     assembled.extend_from_slice(&key_bytes);
     assembled.extend_from_slice(&encrypted[position..]);
 
-    base64_blocks(ALPHABET, &assembled)
+    if current {
+        base64(ALPHABET, &assembled)
+    } else {
+        // A referência antiga descartava o resto; mantido para não mudar os
+        // vetores já publicados.
+        base64_blocks(ALPHABET, &assembled)
+    }
+}
+
+/// Inteiro em big-endian com o menor número de bytes possível (0 vira `[0]`).
+fn minimal_bytes(value: u32) -> Vec<u8> {
+    if value == 0 {
+        return vec![0];
+    }
+    let bytes = value.to_be_bytes();
+    let start = bytes.iter().position(|b| *b != 0).unwrap_or(3);
+    bytes[start..].to_vec()
 }
 
 // ------------------------------------------------------------- ChaCha + PRNG

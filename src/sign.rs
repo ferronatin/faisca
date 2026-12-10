@@ -1,12 +1,28 @@
 //! Assinatura da conexão.
 //!
-//! O TikTok exige uma requisição assinada (`X-Bogus`, e agora também
-//! `X-Gnarly`) para liberar o endereço do WebSocket da live. Há dois caminhos:
+//! O TikTok exige uma requisição assinada para liberar o endereço do
+//! WebSocket da live. A assinatura hoje é feita com `X-Gnarly` (o `X-Bogus`
+//! continua indo na URL, mas só como o literal `1`: não é mais validado).
+//! Há dois caminhos:
 //!
 //! - [`EulerSigner`] (padrão): delega a assinatura ao
 //!   [Euler Stream](https://www.eulerstream.com), que tem plano gratuito.
 //! - [`NativeSigner`] (feature `native`): gera os tokens localmente, sem
-//!   serviço externo — só precisa dos cookies de visitante do `tiktok.com`.
+//!   serviço externo.
+//!
+//! ## O que o modo nativo ainda precisa
+//!
+//! Gerar `X-Gnarly` localmente funciona: o servidor aceita a assinatura, e a
+//! diferença é observável (`403` quando a assinatura ou o `msToken` estão
+//! errados, `200` quando estão certos). O que falta é a **identidade**: o
+//! `webcast/im/fetch` passou a devolver `200` com corpo vazio para quem não
+//! tem uma sessão reconhecida, e o WebSocket da live (`im-ws`) recusa o
+//! `ttwid` obtido de forma anônima (`authentication failed`).
+//!
+//! Ou seja: a assinatura está correta; o lote inicial depende de uma
+//! identidade que o fluxo sem navegador não consegue obter. Se você tiver os
+//! cookies de uma sessão real do `tiktok.com`, informe-os em
+//! [`NativeConfig::cookies`]; sem isso, use o [`EulerSigner`].
 //!
 //! Qualquer um dos dois cabe atrás do trait [`Signer`], então dá para plugar
 //! o seu próprio.

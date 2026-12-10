@@ -78,10 +78,24 @@ impl LiveClientBuilder {
         self.signer = Some(signer);
         self
     }
-    /// Assina localmente (`X-Bogus`/`X-Gnarly`), sem servidor nem chave.
+    /// Assina localmente (`X-Gnarly`), sem servidor nem chave.
+    ///
+    /// Como o TikTok hoje exige uma sessão reconhecida para entregar o lote
+    /// inicial, este caminho costuma terminar em erro explicando isso; veja
+    /// [`native_cookies`](Self::native_cookies) para reaproveitar uma sessão
+    /// que você já tenha.
     #[cfg(feature = "native")]
     pub fn native(mut self) -> Self {
         self.signer = Some(Arc::new(crate::sign::NativeSigner::new()));
+        self
+    }
+    /// Assina localmente reaproveitando os cookies de uma sessão do
+    /// `tiktok.com` (formato `a=1; b=2`).
+    #[cfg(feature = "native")]
+    pub fn native_cookies(mut self, cookies: impl Into<String>) -> Self {
+        self.signer = Some(Arc::new(crate::sign::NativeSigner::with_config(
+            crate::sign::NativeConfig::default().with_cookies(cookies),
+        )));
         self
     }
     /// Igual a [`native`](Self::native), com ajustes do assinador.

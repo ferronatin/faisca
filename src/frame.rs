@@ -92,13 +92,15 @@ pub fn heartbeat(room_id: i64, seq: i64) -> Vec<u8> {
 }
 
 /// Frame para entrar na sala.
-pub fn enter_room(room_id: i64, enter_unique_id: i64) -> Vec<u8> {
+///
+/// O site envia só `room_id` (1), `live_id` (4) e `identity` (5); campos
+/// extras como `enter_unique_id` e `filter_welcome_msg` fazem o servidor
+/// devolver o frame sem entrar de fato na sala.
+pub fn enter_room(room_id: i64, _enter_unique_id: i64) -> Vec<u8> {
     let msg = ImEnterRoomMessage {
         room_id,
         live_id: 12,
         identity: "audience".into(),
-        enter_unique_id,
-        filter_welcome_msg: "0".into(),
         ..Default::default()
     }
     .encode_to_vec();
