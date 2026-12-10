@@ -56,6 +56,11 @@ pub use browser::BrowserOptions;
 pub use client::{LiveClient, LiveClientBuilder, LiveConnection};
 #[cfg(feature = "client")]
 pub use sign::{EulerSigner, SignedConnection, Signer};
+#[cfg(feature = "native")]
+pub use sign::{
+    x_bogus, x_bogus_with_body, x_gnarly, GnarlyVersion, NativeConfig, NativeSigner, XBogusConfig,
+    XGnarlyConfig,
+};
 
 /// Limpa o usuário: aceita `usuario`, `@usuario` ou a URL completa da live.
 pub fn normalize_unique_id(input: &str) -> Result<String> {

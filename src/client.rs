@@ -78,6 +78,18 @@ impl LiveClientBuilder {
         self.signer = Some(signer);
         self
     }
+    /// Assina localmente (`X-Bogus`/`X-Gnarly`), sem servidor nem chave.
+    #[cfg(feature = "native")]
+    pub fn native(mut self) -> Self {
+        self.signer = Some(Arc::new(crate::sign::NativeSigner::new()));
+        self
+    }
+    /// Igual a [`native`](Self::native), com ajustes do assinador.
+    #[cfg(feature = "native")]
+    pub fn native_config(mut self, config: crate::sign::NativeConfig) -> Self {
+        self.signer = Some(Arc::new(crate::sign::NativeSigner::with_config(config)));
+        self
+    }
     /// Quais eventos decodificar.
     pub fn filter(mut self, filter: EventFilter) -> Self {
         self.decoder.filter = filter;

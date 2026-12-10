@@ -14,6 +14,8 @@ default = ["client", "browser"]
 # Modo navegador: usa o Chrome instalado, sem servidor de assinatura.
 browser = ["client", "tokio/process", "tokio/io-util", "dep:base64"]
 client = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:reqwest", "dep:url", "dep:fastrand", "dep:serde_json"]
+# Assinatura local (X-Bogus/X-Gnarly), sem servidor externo.
+native = ["client", "dep:md-5"]
 
 [dependencies]
 prost = "0.13"
@@ -29,6 +31,7 @@ url = { version = "2", optional = true }
 fastrand = { version = "2", optional = true }
 serde_json = { version = "1", optional = true }
 base64 = { version = "0.22", optional = true }
+md-5 = { version = "0.10", optional = true }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util"] }
@@ -49,3 +52,7 @@ required-features = ["browser"]
 
 [[example]]
 name = "bench"
+
+[[example]]
+name = "assinatura"
+required-features = ["native"]

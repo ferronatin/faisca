@@ -1,12 +1,33 @@
 //! Assinatura da conexão.
 //!
-//! O TikTok exige uma URL de WebSocket assinada. Gerar essa assinatura exige
-//! reproduzir código ofuscado do TikTok, então a Faísca, como as outras
-//! bibliotecas, delega isso a um servidor de assinatura. O padrão é o
-//! [Euler Stream](https://www.eulerstream.com) (tem plano gratuito), mas você
-//! pode trocar implementando [`Signer`].
+//! O TikTok exige uma requisição assinada (`X-Bogus`, e agora também
+//! `X-Gnarly`) para liberar o endereço do WebSocket da live. Há dois caminhos:
+//!
+//! - [`EulerSigner`] (padrão): delega a assinatura ao
+//!   [Euler Stream](https://www.eulerstream.com), que tem plano gratuito.
+//! - [`NativeSigner`] (feature `native`): gera os tokens localmente, sem
+//!   serviço externo — só precisa dos cookies de visitante do `tiktok.com`.
+//!
+//! Qualquer um dos dois cabe atrás do trait [`Signer`], então dá para plugar
+//! o seu próprio.
 
 use std::future::Future;
+
+#[cfg(feature = "native")]
+mod crypto;
+#[cfg(feature = "native")]
+mod native;
+#[cfg(feature = "native")]
+mod xbogus;
+#[cfg(feature = "native")]
+mod xgnarly;
+
+#[cfg(feature = "native")]
+pub use native::{NativeConfig, NativeSigner};
+#[cfg(feature = "native")]
+pub use xbogus::{x_bogus, x_bogus_with_body, XBogusConfig};
+#[cfg(feature = "native")]
+pub use xgnarly::{x_gnarly, GnarlyVersion, XGnarlyConfig};
 use std::pin::Pin;
 use std::time::Duration;
 
