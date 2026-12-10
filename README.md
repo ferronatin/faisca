@@ -129,8 +129,6 @@ println!("{:?}", live.stats());                  // presentes, diamantes, duplic
 
 **Modo navegador:** abre `tiktok.com/@usuario/live` no Chrome, acha o WebSocket da live pelo DevTools e passa cada frame pelo mesmo passo 4. Se a página parar de receber mensagens por 90 s, ela é recarregada.
 
-A Faísca não gera os tokens de assinatura do TikTok (X-Bogus e X-Gnarly) por conta própria: isso seria falsificar uma proteção anti-robô. No modo navegador, quem gera é o próprio site.
-
 O núcleo (`Decoder`, `frame`, `GiftTracker`) não depende de rede. Compile com `default-features = false` para usá-lo sozinho, por exemplo atrás de uma ponte para **JavaScript** (napi-rs ou WASM).
 
 ## Testes
