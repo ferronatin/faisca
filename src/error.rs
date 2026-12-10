@@ -26,6 +26,8 @@ pub enum Error {
     #[cfg(feature = "client")]
     #[error("WebSocket: {0}")]
     WebSocket(#[from] Box<tokio_tungstenite::tungstenite::Error>),
+    #[error("navegador: {0}")]
+    Browser(String),
     #[error("tempo esgotado: {0}")]
     Timeout(&'static str),
 }

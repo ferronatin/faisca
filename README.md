@@ -27,6 +27,32 @@ async fn main() -> faisca::Result<()> {
 cargo run --release --example basico -- usuario_que_esta_ao_vivo
 ```
 
+## Dois modos, os dois grátis e sem chave
+
+| Modo | Como usar | Precisa de |
+|---|---|---|
+| **Direto** (padrão) | `LiveClient::builder("usuario")` | Nada. Usa o servidor de assinatura público do Euler Stream, sem chave (uma chave opcional só aumenta o limite) |
+| **Navegador** | `LiveClient::builder("usuario").browser()` | Só um Chrome, Edge, Chromium ou Brave instalado. **Nenhum serviço de terceiros** |
+
+No modo navegador, a Faísca abre a live num Chrome sem janela. Quem conversa com o TikTok é o próprio site oficial, como para qualquer pessoa assistindo, e a Faísca só lê os frames do WebSocket pelo DevTools e os decodifica. Os eventos e a contagem de presentes são os mesmos do modo direto.
+
+```rust
+use faisca::{BrowserOptions, LiveClient};
+
+// Sem janela (padrão)
+let mut live = LiveClient::builder("usuario").browser().build()?.connect().await?;
+
+// Com janela visível: se o TikTok pedir captcha, você resolve e a Faísca continua
+let opts = BrowserOptions { headless: false, ..Default::default() };
+let mut live = LiveClient::builder("usuario").browser_options(opts).build()?.connect().await?;
+```
+
+```bash
+cargo run --release --example navegador -- usuario_que_esta_ao_vivo
+```
+
+O Chrome é encontrado sozinho (Windows, macOS e Linux) ou pela variável `FAISCA_CHROME`. Ele é fechado, e o perfil temporário apagado, quando a conexão termina.
+
 ## Por que a Faísca
 
 | | Faísca | Bibliotecas comuns |
@@ -94,17 +120,23 @@ println!("{:?}", live.stats());                  // presentes, diamantes, duplic
 
 ## Como funciona
 
+**Modo direto:**
+
 1. Descobre a sala (room id) e se o usuário está ao vivo direto no site do TikTok (API e, se falhar, o HTML da página).
 2. Pede a URL assinada do WebSocket a um servidor de assinatura. O padrão é o [Euler Stream](https://www.eulerstream.com), o mesmo das outras bibliotecas, que tem plano gratuito. Dá para usar outro implementando o trait `Signer`.
 3. Conecta, entra na sala, manda heartbeat a cada 10 s e ACK quando o servidor pede.
 4. Cada frame: gzip → protobuf → remove duplicatas → rastreia combos → `Event`.
+
+**Modo navegador:** abre `tiktok.com/@usuario/live` no Chrome, acha o WebSocket da live pelo DevTools e passa cada frame pelo mesmo passo 4. Se a página parar de receber mensagens por 90 s, ela é recarregada.
+
+A Faísca não gera os tokens de assinatura do TikTok (X-Bogus e X-Gnarly) por conta própria: isso seria falsificar uma proteção anti-robô. No modo navegador, quem gera é o próprio site.
 
 O núcleo (`Decoder`, `frame`, `GiftTracker`) não depende de rede. Compile com `default-features = false` para usá-lo sozinho, por exemplo atrás de uma ponte para **JavaScript** (napi-rs ou WASM).
 
 ## Testes
 
 ```bash
-cargo test                          # 28 testes, incluindo simulação aleatória de combos e fuzz
+cargo test                          # 29 testes: simulação aleatória de combos, fuzz e o modo navegador de ponta a ponta com Chrome real
 cargo run --release --example bench # velocidade
 ```
 

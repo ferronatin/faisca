@@ -41,9 +41,23 @@ pub struct LiveClientBuilder {
     connect_timeout: Duration,
     heartbeat: Duration,
     channel_capacity: usize,
+    #[cfg(feature = "browser")]
+    browser: Option<crate::browser::BrowserOptions>,
 }
 
 impl LiveClientBuilder {
+    /// Modo navegador: usa o Chrome instalado no lugar do servidor de
+    /// assinatura. Sem chave, sem terceiros.
+    #[cfg(feature = "browser")]
+    pub fn browser(self) -> Self {
+        self.browser_options(crate::browser::BrowserOptions::default())
+    }
+    /// Modo navegador com opções (janela visível, caminho do Chrome...).
+    #[cfg(feature = "browser")]
+    pub fn browser_options(mut self, opts: crate::browser::BrowserOptions) -> Self {
+        self.browser = Some(opts);
+        self
+    }
     /// Pula a busca da sala e conecta direto neste room id.
     pub fn room_id(mut self, id: u64) -> Self {
         self.room_id = Some(id);
@@ -136,6 +150,8 @@ impl LiveClientBuilder {
                 connect_timeout: self.connect_timeout,
                 heartbeat: self.heartbeat,
                 channel_capacity: self.channel_capacity,
+                #[cfg(feature = "browser")]
+                browser: self.browser,
             }),
         })
     }
@@ -152,6 +168,8 @@ struct Config {
     connect_timeout: Duration,
     heartbeat: Duration,
     channel_capacity: usize,
+    #[cfg(feature = "browser")]
+    browser: Option<crate::browser::BrowserOptions>,
 }
 
 /// Cliente para uma live.
@@ -175,6 +193,8 @@ impl LiveClient {
             connect_timeout: Duration::from_secs(20),
             heartbeat: Duration::from_secs(10),
             channel_capacity: 4096,
+            #[cfg(feature = "browser")]
+            browser: None,
         }
     }
 
@@ -190,6 +210,10 @@ impl LiveClient {
     /// Conecta. Erros da primeira conexão (usuário offline, assinatura,
     /// rede) voltam aqui; depois disso, quedas viram [`Event::Reconnecting`].
     pub async fn connect(&self) -> Result<LiveConnection> {
+        #[cfg(feature = "browser")]
+        if let Some(opts) = self.cfg.browser.clone() {
+            return connect_browser(self.cfg.clone(), opts).await;
+        }
         let cfg = self.cfg.clone();
         let mut decoder = Decoder::new(cfg.decoder.clone());
         let room = match cfg.room_id {
@@ -574,4 +598,174 @@ async fn session(
             _ = sweep.tick() => decoder.sweep(Instant::now(), &mut out),
         }
     }
+}
+
+// ------------------------------------------------------------ modo navegador
+
+#[cfg(feature = "browser")]
+async fn connect_browser(
+    cfg: Arc<Config>,
+    opts: crate::browser::BrowserOptions,
+) -> Result<LiveConnection> {
+    use crate::browser::{binary_frame, is_webcast_socket, room_id_from_url, Chrome};
+
+    // Checagem rápida: se o TikTok disser que está offline, nem abre o Chrome.
+    let known_room = match cfg.room_id {
+        Some(id) => Some(id),
+        None => match crate::room::fetch_room_info(&cfg.unique_id, &cfg.user_agent).await {
+            Ok(info) if !info.is_live => return Err(Error::UserOffline),
+            Ok(info) => Some(info.room_id),
+            Err(_) => None,
+        },
+    };
+
+    let mut chrome = Chrome::launch(&opts).await?;
+    let page = opts
+        .page_url
+        .clone()
+        .unwrap_or_else(|| format!("https://www.tiktok.com/@{}/live", cfg.unique_id));
+    chrome.open_page(&page, opts.block_video).await?;
+
+    // Espera o site abrir o WebSocket da live.
+    let mut sockets: Vec<String> = Vec::new();
+    let mut room_id = known_room.unwrap_or(0);
+    let mut early: Vec<serde_json::Value> = Vec::new();
+    tokio::time::timeout(opts.open_timeout, async {
+        loop {
+            let ev = chrome.next_event().await?;
+            match ev["method"].as_str() {
+                Some("Network.webSocketCreated") => {
+                    let url = ev["params"]["url"].as_str().unwrap_or("");
+                    if is_webcast_socket(url) {
+                        if let Some(r) = room_id_from_url(url) {
+                            room_id = r;
+                        }
+                        sockets.push(ev["params"]["requestId"].as_str().unwrap_or("").to_owned());
+                        return Ok::<_, Error>(());
+                    }
+                }
+                Some("Network.webSocketFrameReceived") => early.push(ev),
+                Some("Inspector.detached") | Some("Target.targetCrashed") => {
+                    return Err(Error::Browser("a aba do Chrome fechou".into()));
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .map_err(|_| {
+        Error::Browser(
+            "o site do TikTok não abriu a conexão da live a tempo (live offline, captcha ou bloqueio). \
+             Tente com BrowserOptions { headless: false, .. } para ver a página"
+                .into(),
+        )
+    })??;
+
+    let (tx, rx) = mpsc::channel(cfg.channel_capacity);
+    let (stop_tx, mut stop) = watch::channel(false);
+    let decoder = Decoder::new(cfg.decoder.clone());
+    let stats = Arc::new(Mutex::new(decoder.stats()));
+    let stats2 = stats.clone();
+    let task = tokio::spawn(async move {
+        let mut decoder = decoder;
+        let mut out: Vec<Event> = Vec::new();
+        let mut sweep = tokio::time::interval(Duration::from_secs(1));
+        sweep.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_frame = Instant::now();
+        let mut reloads: u32 = 0;
+        let mut pending = early.into_iter();
+
+        if tx.send(Event::Connected { room_id }).await.is_err() {
+            return;
+        }
+        let reason: String = loop {
+            let mut ended = false;
+            for ev in out.drain(..) {
+                ended |= matches!(ev, Event::StreamEnd(_));
+                if tx.send(ev).await.is_err() {
+                    return;
+                }
+            }
+            if ended {
+                break "a live acabou".into();
+            }
+
+            let ev = if let Some(e) = pending.next() {
+                e
+            } else {
+                tokio::select! {
+                    _ = stop.changed() => return,
+                    _ = sweep.tick() => {
+                        decoder.sweep(Instant::now(), &mut out);
+                        // Sem mensagens há muito tempo: recarrega a página.
+                        if last_frame.elapsed() > Duration::from_secs(90) {
+                            if reloads >= cfg.max_reconnects {
+                                break "a página parou de receber mensagens".into();
+                            }
+                            reloads += 1;
+                            last_frame = Instant::now();
+                            if tx.send(Event::Reconnecting { attempt: reloads }).await.is_err() { return; }
+                            if let Err(e) = chrome.reload().await { break e.to_string(); }
+                        }
+                        continue;
+                    }
+                    ev = chrome.next_event() => match ev {
+                        Ok(ev) => ev,
+                        Err(e) => break e.to_string(),
+                    },
+                }
+            };
+
+            let params = &ev["params"];
+            match ev["method"].as_str() {
+                Some("Network.webSocketCreated") => {
+                    if is_webcast_socket(params["url"].as_str().unwrap_or("")) {
+                        sockets.push(params["requestId"].as_str().unwrap_or("").to_owned());
+                    }
+                }
+                Some("Network.webSocketClosed") => {
+                    let id = params["requestId"].as_str().unwrap_or("");
+                    sockets.retain(|s| s != id);
+                }
+                Some("Network.webSocketFrameReceived") => {
+                    let id = params["requestId"].as_str().unwrap_or("");
+                    if !sockets.iter().any(|s| s == id) {
+                        continue;
+                    }
+                    let Some(bin) = binary_frame(params) else {
+                        continue;
+                    };
+                    last_frame = Instant::now();
+                    reloads = 0;
+                    match frame::decode_frame(bin.into()) {
+                        Ok(Frame::Messages { result, .. }) => {
+                            decoder.process(&result, Instant::now(), &mut out);
+                            if let Ok(mut st) = stats2.lock() {
+                                *st = decoder.stats();
+                            }
+                        }
+                        Ok(_) => {}
+                        Err(_) => {
+                            if let Ok(mut st) = stats2.lock() {
+                                st.decode_errors += 1;
+                            }
+                        }
+                    }
+                }
+                Some("Inspector.detached") | Some("Target.targetCrashed") => {
+                    break "a aba do Chrome fechou".into()
+                }
+                _ => {}
+            }
+        };
+        let _ = tx.send(Event::Disconnected { reason }).await;
+        drop(chrome);
+    });
+    Ok(LiveConnection {
+        rx,
+        stop: stop_tx,
+        task: Some(task),
+        room_id,
+        stats,
+    })
 }

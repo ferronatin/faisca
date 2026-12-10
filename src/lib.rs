@@ -36,6 +36,8 @@ pub mod frame;
 pub mod gift;
 pub mod proto;
 
+#[cfg(feature = "browser")]
+pub mod browser;
 #[cfg(feature = "client")]
 pub mod client;
 #[cfg(feature = "client")]
@@ -48,6 +50,8 @@ pub use error::{Error, Result};
 pub use events::*;
 pub use gift::{GiftInput, GiftStats, GiftTracker, GiftTrackerConfig};
 
+#[cfg(feature = "browser")]
+pub use browser::BrowserOptions;
 #[cfg(feature = "client")]
 pub use client::{LiveClient, LiveClientBuilder, LiveConnection};
 #[cfg(feature = "client")]
