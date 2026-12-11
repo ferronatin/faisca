@@ -1,11 +1,11 @@
 //! Assinador nativo: descobre a sala, monta a chamada `webcast/im/fetch`
-//! com `X-Bogus` (e, se quiser, `X-Gnarly`) e devolve o primeiro lote de
+//! com `X-Gnarly` (e o `X-Bogus` literal) e devolve o primeiro lote de
 //! mensagens — sem servidor de assinatura no meio.
 //!
-//! Duas peças de estado importam: os cookies (`ttwid`, `msToken`) que o
-//! `tiktok.com` entrega na primeira visita, reaproveitados por alguns minutos,
-//! e o par user agent + assinatura, que precisa ser coerente: o TikTok
-//! recalcula o token com o UA do cabeçalho e recusa se não bater.
+//! Duas peças de estado importam: os cookies (`ttwid`) que o `tiktok.com`
+//! entrega na primeira visita, reaproveitados por alguns minutos, e o par
+//! user agent + assinatura, que precisa ser coerente: o TikTok recalcula o
+//! token com o UA do cabeçalho e recusa se não bater.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -33,15 +33,17 @@ pub struct NativeConfig {
     pub x_gnarly: bool,
     /// Cookies de uma sessão do `tiktok.com`, no formato `a=1; b=2`.
     ///
-    /// Usados no lugar dos cookies de visitante colhidos na rede. Serve para
-    /// reaproveitar uma sessão que você já tenha (por exemplo, a de um
-    /// navegador aberto no site) sem refazer a coleta.
-    ///
-    /// Atenção: informar cookies não garante o lote inicial. O TikTok passou
-    /// a responder `200` com corpo vazio no `webcast/im/fetch` para conexões
-    /// sem identidade reconhecida, e o WebSocket `im-ws` recusa o `ttwid`
-    /// anônimo. Nesse caso, use o `EulerSigner`.
+    /// Opcional: por padrão a Faísca pega só o `ttwid` de visitante, o que já
+    /// basta para assinar e receber o lote. Informe cookies aqui para
+    /// reaproveitar uma sessão existente (por exemplo, a de um navegador
+    /// aberto no site).
     pub cookies: Option<String>,
+    /// Identidade pedida em `identity=` no `im/fetch`.
+    ///
+    /// O valor que entrega o lote inicial hoje é `anchor` (e é o padrão). Com
+    /// `audience` o mesmo pedido volta `200` e sem corpo. O campo existe para
+    /// acompanhar mudanças sem recompilar a constante.
+    pub identity: String,
     pub x_bogus: XBogusConfig,
     pub gnarly: XGnarlyConfig,
 }
@@ -61,6 +63,7 @@ impl Default for NativeConfig {
             // Desde a versão 5 o site só assina com X-Gnarly.
             x_gnarly: true,
             cookies: None,
+            identity: "anchor".into(),
             x_bogus: XBogusConfig::default(),
             gnarly: XGnarlyConfig::default(),
         }
@@ -197,7 +200,14 @@ impl NativeSigner {
         let ms_token = cookie_value(&cookies, "msToken").unwrap_or_default();
 
         let cursor = req.cursor.filter(|c| !c.is_empty()).unwrap_or("0");
-        let mut query = fetch_query(room_id, cursor, "0", &ms_token, user_agent);
+        let mut query = fetch_query(
+            room_id,
+            cursor,
+            "0",
+            &ms_token,
+            user_agent,
+            &self.config.identity,
+        );
         // No formato atual a assinatura cobre a query *sem* X-Bogus nem
         // X-Gnarly; o X-Bogus vai como o literal "1".
         if self.config.x_gnarly || self.config.gnarly.version.is_current() {
@@ -233,15 +243,18 @@ impl NativeSigner {
             return Err(Error::Sign(format!("status {status}: {}", json_message(&body))));
         }
         if body.is_empty() {
-            // O TikTok valida a assinatura mas não entrega o lote: sem uma
-            // identidade reconhecida (sessão de navegador) o `im/fetch`
-            // responde 200 com corpo vazio. A assinatura em si está certa.
-            return Err(Error::Sign(
-                "a assinatura foi aceita, mas o TikTok não devolveu o lote inicial: \
-                 o servidor exige uma sessão reconhecida. Use o modo padrão \
-                 (Euler Stream) ou informe cookies de um navegador aberto no site."
-                    .into(),
-            ));
+            // Acontece com o `identity` errado: o TikTok aceita a assinatura e
+            // devolve 200 sem corpo. Hoje quem entrega o lote é `anchor`.
+            let sugestao = if self.config.identity == "anchor" {
+                "audience"
+            } else {
+                "anchor"
+            };
+            return Err(Error::Sign(format!(
+                "a assinatura foi aceita, mas o TikTok não devolveu o lote inicial \
+                 (identity={}): tente `NativeConfig.identity = \"{sugestao}\"`",
+                self.config.identity
+            )));
         }
         if body.first() == Some(&b'{') {
             return Err(Error::Sign(json_message(&body)));
@@ -305,6 +318,7 @@ fn fetch_query(
     internal_ext: &str,
     ms_token: &str,
     user_agent: &str,
+    identity: &str,
 ) -> String {
     // O site repete a versão completa do navegador aqui, sem o "Mozilla/".
     let browser_version = user_agent.strip_prefix("Mozilla/").unwrap_or(user_agent);
@@ -333,7 +347,7 @@ fn fetch_query(
     }
     query.append_pair("room_id", &room_id.to_string());
     for (key, value) in [
-        ("identity", "audience"),
+        ("identity", identity),
         ("history_comment_count", "6"),
         ("fetch_rule", "1"),
         ("last_rtt", "-1"),
@@ -358,7 +372,7 @@ mod tests {
 
     #[test]
     fn query_tem_os_campos_obrigatorios() {
-        let query = fetch_query(735, "0", "0", "", UA);
+        let query = fetch_query(735, "0", "0", "", UA, "anchor");
         for field in [
             "aid=1988",
             "app_name=tiktok_web",
@@ -367,11 +381,17 @@ mod tests {
             "cursor=0",
             "internal_ext=0",
             "device_platform=web",
+            "identity=anchor",
         ] {
             assert!(query.contains(field), "faltou {field} em {query}");
         }
         // O `version_code` aparece duas vezes, como no site.
         assert_eq!(query.matches("version_code=").count(), 2);
+    }
+
+    #[test]
+    fn identidade_padrao_e_anchor() {
+        assert_eq!(NativeConfig::default().identity, "anchor");
     }
 
     #[test]

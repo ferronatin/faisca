@@ -31,7 +31,7 @@ cargo run --release --example basico -- usuario_que_esta_ao_vivo
 | Modo | Como usar | Precisa de |
 |---|---|---|
 | **Direto** (padrão) | `LiveClient::builder("usuario")` | Nada. Usa o servidor de assinatura público do Euler Stream, sem chave (uma chave opcional só aumenta o limite) |
-| **Nativo** | `LiveClient::builder("usuario").native()` | Nada. A Faísca gera o `X-Gnarly` sozinha, com a feature `native` (veja os limites abaixo) |
+| **Nativo** | `LiveClient::builder("usuario").native()` | Nada. A Faísca gera o `X-Gnarly` sozinha, com a feature `native` |
 | **Navegador** | `LiveClient::builder("usuario").browser()` | Só um Chrome, Edge, Chromium ou Brave instalado. **Nenhum serviço de terceiros** |
 
 No modo navegador, a Faísca abre a live num Chrome sem janela. Quem conversa com o TikTok é o próprio site oficial, como para qualquer pessoa assistindo, e a Faísca só lê os frames do WebSocket pelo DevTools e os decodifica. Os eventos e a contagem de presentes são os mesmos do modo direto.
@@ -52,6 +52,17 @@ cargo run --release --example navegador -- usuario_que_esta_ao_vivo
 ```
 
 O Chrome é encontrado sozinho (Windows, macOS e Linux) ou pela variável `FAISCA_CHROME`. Ele é fechado, e o perfil temporário apagado, quando a conexão termina.
+
+O TikTok costuma mandar um perfil de Chrome recém-criado para a tela de login. Se isso acontecer, aponte `BrowserOptions::profile` para uma pasta fixa — entre no TikTok uma vez nela e as conexões seguintes reaproveitam a sessão (feche o Chrome antes de conectar):
+
+```rust
+let opts = BrowserOptions {
+    profile: Some("C:/Users/voce/AppData/Local/faisca/perfil".into()),
+    ..Default::default()
+};
+```
+
+A mensagem de erro do modo navegador diz quando a página caiu no login, em vez de só "não abriu a conexão".
 
 ## Assinatura local: X-Gnarly
 
@@ -79,16 +90,25 @@ O que está aqui, em Rust puro:
 
 - **X-Gnarly** — o token que vale hoje: registro binário com MD5 da query, do corpo e do UA, relógio em milissegundos e versão do SDK (5.3.3), cifrado com ChaCha e chave aleatória embutida no próprio token.
 - **X-Bogus** — 28 caracteres (`DFS…`): dois MD5 da query, dois do corpo, um do user agent passado por RC4 e base64. Continua sendo gerado, mas o formato atual do site vai só com o literal `1` nesse campo: o TikTok parou de validá-lo.
-- **Cookies de visitante** — `ttwid` e `msToken` vêm de `tiktok.com` e são reaproveitados por 30 minutos.
+- **Cookies de visitante** — o `ttwid` vem de `tiktok.com` e é reaproveitado por 30 minutos. É só o que a conexão precisa hoje.
 
-### O limite do modo nativo
+### Por que `identity=anchor`
 
-A assinatura em si está correta e é aceita: com o token certo o servidor responde `200`; com token ou `msToken` errados, `403`. O que o modo nativo **não** consegue hoje é a identidade que o TikTok passou a exigir:
+Um detalhe que custou para descobrir: o `webcast/im/fetch` só devolve o lote inicial com `identity=anchor`. Com `identity=audience` — o valor que o site manda — o TikTok valida a assinatura e responde `200` com o corpo vazio. O padrão da Faísca já é `anchor`, e dá para trocar sem recompilar:
 
-- o `webcast/im/fetch` devolve `200` com corpo vazio para conexões sem sessão reconhecida, mesmo com cookies de um navegador real;
-- o WebSocket da live (`im-ws`) recusa o `ttwid` obtido de forma anônima (`authentication failed`), embora aceite o de um navegador.
+```rust
+use faisca::{LiveClient, NativeConfig};
 
-Se você já tem os cookies de uma sessão do `tiktok.com`, dá para informá-los e evitar a coleta anônima:
+let mut config = NativeConfig::default();
+config.identity = "audience".into();
+let mut live = LiveClient::builder("usuario")
+    .native_config(config)
+    .build()?
+    .connect()
+    .await?;
+```
+
+Se você preferir usar uma sessão que já tenha (um navegador aberto no site, por exemplo), é só informar os cookies:
 
 ```rust
 let mut live = LiveClient::builder("usuario")
@@ -97,8 +117,6 @@ let mut live = LiveClient::builder("usuario")
     .connect()
     .await?;
 ```
-
-Sem esses cookies, use o modo padrão (Euler Stream), que resolve a identidade do lado do servidor.
 
 Como os algoritmos são cópias de código ofuscado do site, eles mudam quando o TikTok muda o SDK. A defesa é o que já está no repositório: `tests/assinatura.rs` guarda vetores gerados com relógio e sementes fixos, e os testes unitários de `src/sign/` cobrem cada peça (MD5, RC4, base64, ChaCha). Se o TikTok mudar, esses testes continuam passando e a falha aparece como recusa da assinatura na conexão — aí é trocar a constante de versão em `XBogusConfig::magic` ou em `XGnarlyConfig::version`.
 
@@ -187,7 +205,7 @@ O núcleo (`Decoder`, `frame`, `GiftTracker`) não depende de rede. Compile com 
 ## Testes
 
 ```bash
-cargo test                          # 29 testes: simulação aleatória de combos, fuzz e o modo navegador de ponta a ponta com Chrome real
+cargo test                          # simulação aleatória de combos, fuzz e o modo navegador de ponta a ponta com Chrome real
 cargo run --release --example bench # velocidade
 ```
 

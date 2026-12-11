@@ -39,6 +39,16 @@ pub struct BrowserOptions {
     /// Página a abrir no lugar de `https://www.tiktok.com/@usuario/live`
     /// (usado nos testes).
     pub page_url: Option<String>,
+    /// Perfil (pasta `user-data-dir`) do Chrome.
+    ///
+    /// Com `None` (o padrão) a Faísca usa um perfil temporário e o apaga no
+    /// fim — mas o TikTok costuma tratar um perfil novo como robô e mandar a
+    /// página para o login. Aponte para uma pasta fixa e entre no TikTok uma
+    /// única vez nela: as conexões seguintes reaproveitam a sessão.
+    ///
+    /// Feche qualquer Chrome que esteja usando a mesma pasta antes de
+    /// conectar; o DevTools só abre no primeiro processo.
+    pub profile: Option<PathBuf>,
 }
 
 impl Default for BrowserOptions {
@@ -50,6 +60,7 @@ impl Default for BrowserOptions {
             open_timeout: Duration::from_secs(45),
             extra_args: Vec::new(),
             page_url: None,
+            profile: None,
         }
     }
 }
@@ -123,6 +134,8 @@ pub fn find_chrome(explicit: Option<&Path>) -> Result<PathBuf> {
 pub struct Chrome {
     _child: Child,
     profile: PathBuf,
+    /// `true` quando o perfil é temporário e pode ser apagado no `Drop`.
+    temporary: bool,
     ws: Ws,
     next_id: u64,
     session: Option<String>,
@@ -131,8 +144,10 @@ pub struct Chrome {
 
 impl Drop for Chrome {
     fn drop(&mut self) {
-        // `kill_on_drop` encerra o processo; o perfil é só lixo temporário.
-        let _ = std::fs::remove_dir_all(&self.profile);
+        // `kill_on_drop` encerra o processo; o perfil temporário é só lixo.
+        if self.temporary {
+            let _ = std::fs::remove_dir_all(&self.profile);
+        }
     }
 }
 
@@ -140,11 +155,22 @@ impl Chrome {
     /// Abre o Chrome e conecta no DevTools.
     pub async fn launch(opts: &BrowserOptions) -> Result<Self> {
         let exe = find_chrome(opts.chrome_path.as_deref())?;
-        let profile = std::env::temp_dir().join(format!(
-            "faisca-chrome-{}-{}",
-            std::process::id(),
-            fastrand::u64(..)
-        ));
+        let (profile, temporary) = match &opts.profile {
+            Some(dir) => {
+                std::fs::create_dir_all(dir).map_err(|e| {
+                    err(format!("não consegui criar o perfil {}: {e}", dir.display()))
+                })?;
+                (dir.clone(), false)
+            }
+            None => (
+                std::env::temp_dir().join(format!(
+                    "faisca-chrome-{}-{}",
+                    std::process::id(),
+                    fastrand::u64(..)
+                )),
+                true,
+            ),
+        };
         let mut cmd = Command::new(&exe);
         cmd.arg("--remote-debugging-port=0")
             .arg(format!("--user-data-dir={}", profile.display()))
@@ -186,7 +212,12 @@ impl Chrome {
         })
         .await
         .map_err(|_| err("o Chrome não iniciou o DevTools a tempo"))?
-        .ok_or_else(|| err("o Chrome fechou antes de iniciar o DevTools"))?;
+        .ok_or_else(|| {
+            err(
+                "o Chrome fechou antes de iniciar o DevTools. Se o perfil informado \
+                 já está aberto em outro Chrome, feche-o e tente de novo.",
+            )
+        })?;
         // Continua drenando o stderr para o Chrome nunca travar com o pipe cheio.
         tokio::spawn(async move { while let Ok(Some(_)) = lines.next_line().await {} });
 
@@ -196,6 +227,7 @@ impl Chrome {
         Ok(Self {
             _child: child,
             profile,
+            temporary,
             ws,
             next_id: 1,
             session: None,
@@ -280,11 +312,79 @@ impl Chrome {
         Ok(())
     }
 
+    /// Navega a aba atual para outra URL (mantendo os cookies da sessão).
+    pub async fn navigate(&mut self, url: &str) -> Result<()> {
+        self.call("Page.navigate", json!({ "url": url }))
+            .await
+            .map(|_| ())
+    }
+
     /// Recarrega a página (o site reconecta a live sozinho).
     pub async fn reload(&mut self) -> Result<()> {
         self.call("Page.reload", json!({ "ignoreCache": true }))
             .await
             .map(|_| ())
+    }
+
+    /// Roda um JavaScript na aba aberta e devolve o valor serializável.
+    ///
+    /// Serve para ler o que o site já carregou (o `roomId` da página, por
+    /// exemplo) sem baixar nada por fora.
+    pub async fn eval(&mut self, expression: &str) -> Result<Value> {
+        let r = self
+            .call(
+                "Runtime.evaluate",
+                json!({
+                    "expression": expression,
+                    "returnByValue": true,
+                    "awaitPromise": true,
+                }),
+            )
+            .await?;
+        if let Some(details) = r.get("exceptionDetails") {
+            return Err(err(format!("JavaScript falhou: {details}")));
+        }
+        Ok(r.get("result")
+            .and_then(|v| v.get("value"))
+            .cloned()
+            .unwrap_or(Value::Null))
+    }
+
+    /// Todos os cookies do navegador, inclusive os `HttpOnly` (como o
+    /// `ttwid`), que o JavaScript da página não enxerga.
+    ///
+    /// Cada item é `{"name", "value", "domain", "path", ...}`, como o
+    /// DevTools devolve.
+    pub async fn cookies(&mut self) -> Result<Vec<Value>> {
+        let r = self.call("Storage.getCookies", json!({})).await?;
+        Ok(r.get("cookies")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default())
+    }
+
+    /// Baixa o cookie de uma lista de domínios no formato `a=1; b=2` (o que
+    /// vai no cabeçalho `Cookie`).
+    pub async fn cookie_header(&mut self, domains: &[&str]) -> Result<String> {
+        let mut pares: Vec<(String, String)> = Vec::new();
+        for c in self.cookies().await? {
+            let nome = c["name"].as_str().unwrap_or("");
+            let valor = c["value"].as_str().unwrap_or("");
+            let dominio = c["domain"].as_str().unwrap_or("");
+            if nome.is_empty() || valor.is_empty() || !domains.iter().any(|d| dominio.contains(d))
+            {
+                continue;
+            }
+            match pares.iter_mut().find(|(n, _)| n == nome) {
+                Some(slot) => slot.1 = valor.to_owned(),
+                None => pares.push((nome.to_owned(), valor.to_owned())),
+            }
+        }
+        Ok(pares
+            .into_iter()
+            .map(|(n, v)| format!("{n}={v}"))
+            .collect::<Vec<_>>()
+            .join("; "))
     }
 
     /// Próximo evento do DevTools (`{"method": ..., "params": ...}`).
@@ -302,8 +402,41 @@ impl Chrome {
 }
 
 /// `true` se a URL é o WebSocket de mensagens da live.
+///
+/// Hoje o site usa `wss://im-ws-sg.tiktok.com/ws/v2?...&aid=1459&ttwid=...`
+/// (texto, bytes em decimal). O socket `aid=1988&service=...` que a página
+/// abre antes é outro serviço e não traz mensagens da sala.
 pub fn is_webcast_socket(url: &str) -> bool {
-    url.contains("/webcast/im/") || (url.contains("webcast") && url.contains("ws_proxy"))
+    url.contains("/webcast/im/")
+        || (url.contains("webcast") && url.contains("ws_proxy"))
+        || (url.contains("im-ws") && url.contains("aid=1459"))
+}
+
+/// Extrai o payload de um `Network.webSocketFrameReceived`.
+///
+/// O DevTools manda binário em base64 (opcode 2). No `im-ws` a página recebe
+/// **texto** com os bytes em decimal separados por vírgula (opcode 1), então
+/// os dois formatos são aceitos.
+pub fn frame_bytes(params: &Value) -> Option<Vec<u8>> {
+    let resp = params.get("response")?;
+    let payload = resp.get("payloadData")?.as_str()?;
+    match resp.get("opcode").and_then(Value::as_i64)? {
+        2 => {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.decode(payload).ok()
+        }
+        1 => texto_para_bytes(payload),
+        _ => None,
+    }
+}
+
+/// Converte `"50,2,112,98,..."` em bytes.
+fn texto_para_bytes(texto: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(texto.len() / 3 + 1);
+    for parte in texto.split(',') {
+        out.push(parte.trim().parse::<u8>().ok()?);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 /// Lê o `room_id` da URL do WebSocket.
@@ -326,4 +459,47 @@ pub fn binary_frame(params: &Value) -> Option<Vec<u8>> {
     base64::engine::general_purpose::STANDARD
         .decode(resp.get("payloadData")?.as_str()?)
         .ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn frame(opcode: i64, payload: &str) -> Value {
+        json!({ "response": { "opcode": opcode, "payloadData": payload } })
+    }
+
+    #[test]
+    fn texto_em_decimal_vira_bytes() {
+        let bytes = frame_bytes(&frame(1, "50,2,112,98,58,13")).unwrap();
+        assert_eq!(bytes, vec![50, 2, 112, 98, 58, 13]);
+    }
+
+    #[test]
+    fn quadro_binario_continua_funcionando() {
+        let bytes = frame_bytes(&frame(2, "AQLwYjoN")).unwrap();
+        assert_eq!(bytes, vec![1, 2, 240, 98, 58, 13]);
+    }
+
+    #[test]
+    fn quadro_de_controle_e_ignorado() {
+        assert!(frame_bytes(&frame(8, "0")).is_none());
+        assert!(frame_bytes(&frame(1, "")).is_none());
+        assert!(frame_bytes(&frame(1, "10,abacaxi")).is_none());
+    }
+
+    #[test]
+    fn reconhece_o_socket_da_live() {
+        assert!(is_webcast_socket(
+            "wss://im-ws-sg.tiktok.com/ws/v2?fpid=9&aid=1459&ttwid=1%7Cabc&xsack=1"
+        ));
+        assert!(is_webcast_socket(
+            "wss://webcast.tiktok.com/webcast/im/ws_proxy/?room_id=1"
+        ));
+        // O socket de serviço (aid=1988) que a página abre antes não é a live.
+        assert!(!is_webcast_socket(
+            "wss://im-ws-sg.tiktok.com/ws/v2?fpid=32&service=33554513&method=2&aid=1988"
+        ));
+        assert!(!is_webcast_socket("wss://example.com/ws"));
+    }
 }

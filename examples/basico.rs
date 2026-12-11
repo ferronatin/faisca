@@ -1,12 +1,19 @@
 //! Uso: `cargo run --release --example basico -- usuario`
-//! (opcional: `FAISCA_API_KEY=... ` com sua chave do Euler Stream)
+//! (opcional: `--native` para assinar localmente, com a feature `native`;
+//! e `FAISCA_API_KEY=...` para a chave do Euler Stream)
 
 use faisca::{Event, GiftPhase, LiveClient};
 
 #[tokio::main]
 async fn main() -> faisca::Result<()> {
     let user = std::env::args().nth(1).unwrap_or_else(|| "usuario".into());
-    let mut live = LiveClient::builder(&user).build()?.connect().await?;
+    #[allow(unused_mut)]
+    let mut builder = LiveClient::builder(&user);
+    #[cfg(feature = "native")]
+    if std::env::args().any(|a| a == "--native") {
+        builder = builder.native();
+    }
+    let mut live = builder.build()?.connect().await?;
     println!("⚡ conectado na live de @{user} (sala {})", live.room_id());
 
     while let Some(ev) = live.recv().await {

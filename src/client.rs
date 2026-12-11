@@ -80,10 +80,8 @@ impl LiveClientBuilder {
     }
     /// Assina localmente (`X-Gnarly`), sem servidor nem chave.
     ///
-    /// Como o TikTok hoje exige uma sessão reconhecida para entregar o lote
-    /// inicial, este caminho costuma terminar em erro explicando isso; veja
-    /// [`native_cookies`](Self::native_cookies) para reaproveitar uma sessão
-    /// que você já tenha.
+    /// É o caminho mais curto: a Faísca pega um `ttwid` de visitante e monta
+    /// a conexão sozinha.
     #[cfg(feature = "native")]
     pub fn native(mut self) -> Self {
         self.signer = Some(Arc::new(crate::sign::NativeSigner::new()));
@@ -91,6 +89,9 @@ impl LiveClientBuilder {
     }
     /// Assina localmente reaproveitando os cookies de uma sessão do
     /// `tiktok.com` (formato `a=1; b=2`).
+    ///
+    /// Opcional: sem isto a Faísca usa os cookies de visitante e funciona
+    /// igual. Serve para quem quer usar uma sessão específica.
     #[cfg(feature = "native")]
     pub fn native_cookies(mut self, cookies: impl Into<String>) -> Self {
         self.signer = Some(Arc::new(crate::sign::NativeSigner::with_config(
@@ -633,7 +634,7 @@ async fn connect_browser(
     cfg: Arc<Config>,
     opts: crate::browser::BrowserOptions,
 ) -> Result<LiveConnection> {
-    use crate::browser::{binary_frame, is_webcast_socket, room_id_from_url, Chrome};
+    use crate::browser::{frame_bytes, is_webcast_socket, room_id_from_url, Chrome};
 
     // Checagem rápida: se o TikTok disser que está offline, nem abre o Chrome.
     let known_room = match cfg.room_id {
@@ -656,7 +657,7 @@ async fn connect_browser(
     let mut sockets: Vec<String> = Vec::new();
     let mut room_id = known_room.unwrap_or(0);
     let mut early: Vec<serde_json::Value> = Vec::new();
-    tokio::time::timeout(opts.open_timeout, async {
+    let espera = tokio::time::timeout(opts.open_timeout, async {
         loop {
             let ev = chrome.next_event().await?;
             match ev["method"].as_str() {
@@ -678,14 +679,33 @@ async fn connect_browser(
             }
         }
     })
-    .await
-    .map_err(|_| {
-        Error::Browser(
-            "o site do TikTok não abriu a conexão da live a tempo (live offline, captcha ou bloqueio). \
-             Tente com BrowserOptions { headless: false, .. } para ver a página"
-                .into(),
+    .await;
+    if espera.is_err() {
+        // Sem socket: quase sempre o TikTok mandou o navegador para o login.
+        // Vale dizer isso em vez do genérico "não abriu a conexão".
+        let endereco = tokio::time::timeout(
+            Duration::from_secs(5),
+            chrome.eval("location.href + ' :: ' + document.title"),
         )
-    })??;
+        .await
+        .ok()
+        .and_then(|r| r.ok())
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+        if endereco.contains("/login") {
+            return Err(Error::Browser(format!(
+                "o Chrome foi mandado para a tela de login do TikTok ({endereco}). \
+                 Use um perfil que já esteja aberto no site (BrowserOptions::profile) \
+                 ou entre no TikTok uma vez nesse perfil e tente de novo."
+            )));
+        }
+        return Err(Error::Browser(format!(
+            "o site do TikTok não abriu a conexão da live a tempo (live offline, \
+             captcha ou bloqueio). Página: {endereco}. Tente com \
+             BrowserOptions {{ headless: false, .. }} para ver a página"
+        )));
+    }
+    espera.map_err(|_| Error::Timeout("conexão da live"))??;
 
     let (tx, rx) = mpsc::channel(cfg.channel_capacity);
     let (stop_tx, mut stop) = watch::channel(false);
@@ -758,7 +778,7 @@ async fn connect_browser(
                     if !sockets.iter().any(|s| s == id) {
                         continue;
                     }
-                    let Some(bin) = binary_frame(params) else {
+                    let Some(bin) = frame_bytes(params) else {
                         continue;
                     };
                     last_frame = Instant::now();

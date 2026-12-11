@@ -10,19 +10,17 @@
 //! - [`NativeSigner`] (feature `native`): gera os tokens localmente, sem
 //!   serviço externo.
 //!
-//! ## O que o modo nativo ainda precisa
+//! ## Como o modo nativo funciona
 //!
-//! Gerar `X-Gnarly` localmente funciona: o servidor aceita a assinatura, e a
-//! diferença é observável (`403` quando a assinatura ou o `msToken` estão
-//! errados, `200` quando estão certos). O que falta é a **identidade**: o
-//! `webcast/im/fetch` passou a devolver `200` com corpo vazio para quem não
-//! tem uma sessão reconhecida, e o WebSocket da live (`im-ws`) recusa o
-//! `ttwid` obtido de forma anônima (`authentication failed`).
+//! A Faísca pega um `ttwid` de visitante em `tiktok.com`, monta a chamada
+//! `webcast/im/fetch` e a assina com `X-Gnarly` (o `X-Bogus` vai como o
+//! literal `1`, igual ao site). Um detalhe importa: o pedido precisa ir com
+//! `identity=anchor`; com `audience` o TikTok aceita a assinatura e responde
+//! `200` sem corpo. É esse lote que traz o endereço do WebSocket e as
+//! primeiras mensagens.
 //!
-//! Ou seja: a assinatura está correta; o lote inicial depende de uma
-//! identidade que o fluxo sem navegador não consegue obter. Se você tiver os
-//! cookies de uma sessão real do `tiktok.com`, informe-os em
-//! [`NativeConfig::cookies`]; sem isso, use o [`EulerSigner`].
+//! Se um dia o servidor mudar de ideia, [`NativeConfig::identity`] permite
+//! trocar o valor sem mexer no código.
 //!
 //! Qualquer um dos dois cabe atrás do trait [`Signer`], então dá para plugar
 //! o seu próprio.
