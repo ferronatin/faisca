@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use faisca::{BrowserOptions, Event, GiftPhase, LiveClient, User};
+use faisca::{BrowserOptions, Event, EventFilter, GiftPhase, LiveClient, User};
 use serde_json::{json, Value};
 
 const AJUDA: &str = "\
@@ -27,6 +27,7 @@ Modo de conexão (escolha um; o padrão é --nativo):
   --euler             usa o servidor do Euler Stream (chave em --chave ou FAISCA_API_KEY)
 
 Opções:
+  --presentes         mostra só os presentes (sem chat, curtidas, entradas...)
   --json              uma linha JSON por evento (para ler de outro programa)
   --perfil <pasta>    perfil fixo do Chrome no modo navegador
   --janela            mostra a janela do Chrome no modo navegador
@@ -38,6 +39,7 @@ Opções:
 
 Exemplos:
   faisca @usuario
+  faisca @usuario --presentes
   faisca @usuario --json > eventos.jsonl
   faisca @usuario --navegador --perfil C:\\faisca\\perfil
 ";
@@ -54,6 +56,7 @@ struct Opcoes {
     usuario: String,
     modo: Modo,
     json: bool,
+    presentes: bool,
     perfil: Option<String>,
     janela: bool,
     chave: Option<String>,
@@ -67,6 +70,7 @@ fn ler_argumentos(args: impl IntoIterator<Item = String>) -> Result<Option<Opcoe
     let mut usuario = None;
     let mut modo = Modo::Nativo;
     let mut json = false;
+    let mut presentes = false;
     let mut perfil = None;
     let mut janela = false;
     let mut chave = None;
@@ -91,6 +95,7 @@ fn ler_argumentos(args: impl IntoIterator<Item = String>) -> Result<Option<Opcoe
             "--navegador" | "--browser" => modo = Modo::Navegador,
             "--euler" => modo = Modo::Euler,
             "--json" => json = true,
+            "--presentes" | "--gifts" => presentes = true,
             "--janela" => janela = true,
             "--historico" => historico = true,
             "--perfil" => perfil = Some(valor("--perfil")?),
@@ -120,6 +125,7 @@ fn ler_argumentos(args: impl IntoIterator<Item = String>) -> Result<Option<Opcoe
         usuario,
         modo,
         json,
+        presentes,
         perfil,
         janela,
         chave,
@@ -219,6 +225,14 @@ fn evento_texto(ev: &Event) -> Option<String> {
 
 async fn rodar(op: Opcoes) -> faisca::Result<()> {
     let mut builder = LiveClient::builder(&op.usuario).emit_history(op.historico);
+    if op.presentes {
+        // As outras mensagens nem são decodificadas. Avisos da sala (fim da
+        // live, pausa) continuam chegando.
+        builder = builder.filter(EventFilter {
+            gifts: true,
+            ..EventFilter::NONE
+        });
+    }
     if let Some(n) = op.reconexoes {
         builder = builder.max_reconnects(n);
     }
@@ -301,6 +315,14 @@ mod tests {
         assert_eq!(op.usuario, "@fulano");
         assert_eq!(op.modo, Modo::Nativo);
         assert!(!op.json);
+        assert!(!op.presentes);
+    }
+
+    #[test]
+    fn so_presentes() {
+        let op = ler(&["fulano", "--presentes"]).unwrap().unwrap();
+        assert!(op.presentes);
+        assert_eq!(op.modo, Modo::Nativo);
     }
 
     #[test]

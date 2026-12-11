@@ -33,6 +33,7 @@ Para só acompanhar uma live, não precisa de Rust: baixe o executável pronto n
 
 ```bash
 faisca @usuario                       # eventos legíveis; Ctrl+C para sair
+faisca @usuario --presentes           # só os presentes enviados
 faisca @usuario --json > eventos.jsonl  # uma linha JSON por evento, para outro programa ler
 faisca @usuario --navegador           # usa o Chrome instalado no lugar da assinatura local
 faisca --ajuda                        # todas as opções
