@@ -57,7 +57,7 @@ pub fn rc4(key: &[u8], data: &[u8]) -> Vec<u8> {
 /// Base64 com alfabeto de 65 posições, onde a posição 64 é o preenchimento.
 pub fn base64(table: &[u8; 65], data: &[u8]) -> String {
     let pad = table[64];
-    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
     for chunk in data.chunks(3) {
         let n = ((chunk[0] as u32) << 16)
             | ((chunk.get(1).copied().unwrap_or(0) as u32) << 8)

@@ -6,9 +6,7 @@
 //! chave aleatória embutida no próprio token; e sai com uma base64 de alfabeto
 //! trocado, sempre começando em `M`.
 
-use super::crypto::{
-    base64, base64_blocks, big_endian_prefix, compact_bytes, md5_hex, now_millis,
-};
+use super::crypto::{base64, base64_blocks, big_endian_prefix, compact_bytes, md5_hex, now_millis};
 
 /// Alfabeto próprio do X-Gnarly (65 posições, a última é preenchimento).
 pub const ALPHABET: &[u8; 65] =
@@ -17,14 +15,99 @@ pub const ALPHABET: &[u8; 65] =
 /// Constantes do SDK, na mesma ordem (e com os mesmos índices) do código
 /// original. A posição importa: cada índice é um parâmetro escondido.
 const CRYPTO: [u64; 93] = [
-    0xFFFF_FFFF, 138, 1_498_001_188, 211_147_047, 253, 0, 203, 288, 9, // 0-8
-    1_196_819_126, 3_212_677_781, 135, 263, 193, 58, 18, 244, 2_931_180_889, 240, 173, // 9-19
-    268, 2_157_053_261, 261, 175, 14, 5, 171, 270, 156, 258, 13, 15, 3_732_962_506, // 20-32
-    185, 169, 2, 6, 132, 162, 200, 3, 160, 217_618_912, 62, 2_517_678_443, 44, 164, // 33-46
-    4, 96, 183, 2_903_579_748, 3_863_347_763, 119, 181, 10, 190, 8, 2_654_435_769, 259, // 47-58
-    104, 230, 128, 2_633_865_432, 225, 1, 257, 143, 179, 16, 600_974_999, 185_100_057, // 59-70
-    32, 188, 53, 2_718_276_124, 177, 196, 4_294_967_296, 147, 117, 17, 49, 7, 28, 12, // 71-84
-    266, 216, 11, 0, 45, 166, 247, 1_451_689_750, // 85-92
+    0xFFFF_FFFF,
+    138,
+    1_498_001_188,
+    211_147_047,
+    253,
+    0,
+    203,
+    288,
+    9, // 0-8
+    1_196_819_126,
+    3_212_677_781,
+    135,
+    263,
+    193,
+    58,
+    18,
+    244,
+    2_931_180_889,
+    240,
+    173, // 9-19
+    268,
+    2_157_053_261,
+    261,
+    175,
+    14,
+    5,
+    171,
+    270,
+    156,
+    258,
+    13,
+    15,
+    3_732_962_506, // 20-32
+    185,
+    169,
+    2,
+    6,
+    132,
+    162,
+    200,
+    3,
+    160,
+    217_618_912,
+    62,
+    2_517_678_443,
+    44,
+    164, // 33-46
+    4,
+    96,
+    183,
+    2_903_579_748,
+    3_863_347_763,
+    119,
+    181,
+    10,
+    190,
+    8,
+    2_654_435_769,
+    259, // 47-58
+    104,
+    230,
+    128,
+    2_633_865_432,
+    225,
+    1,
+    257,
+    143,
+    179,
+    16,
+    600_974_999,
+    185_100_057, // 59-70
+    32,
+    188,
+    53,
+    2_718_276_124,
+    177,
+    196,
+    4_294_967_296,
+    147,
+    117,
+    17,
+    49,
+    7,
+    28,
+    12, // 71-84
+    266,
+    216,
+    11,
+    0,
+    45,
+    166,
+    247,
+    1_451_689_750, // 85-92
 ];
 
 /// Palavras iniciais do ChaCha.
@@ -229,7 +312,7 @@ pub fn x_gnarly(query: &str, body: &str, user_agent: &str, config: &XGnarlyConfi
     }
 
     let mut assembled = Vec::with_capacity(1 + encrypted.len() + key_bytes.len());
-    assembled.push(((1u8 << 6) ^ (1u8 << 3) ^ 3) & 0xFF);
+    assembled.push((1u8 << 6) ^ (1u8 << 3) ^ 3);
     assembled.extend_from_slice(&encrypted[..position]);
     assembled.extend_from_slice(&key_bytes);
     assembled.extend_from_slice(&encrypted[position..]);
@@ -346,7 +429,8 @@ struct GnarlyPrng {
 
 impl GnarlyPrng {
     fn new(timestamp_ms: u64, seeds: Option<[u32; 3]>) -> Self {
-        let seeds = seeds.unwrap_or_else(|| [fastrand::u32(..), fastrand::u32(..), fastrand::u32(..)]);
+        let seeds =
+            seeds.unwrap_or_else(|| [fastrand::u32(..), fastrand::u32(..), fastrand::u32(..)]);
         let state = [
             CRYPTO[44] as u32,
             CRYPTO[74] as u32,
@@ -405,19 +489,38 @@ mod tests {
 
     #[test]
     fn vetor_v512() {
-        let token = x_gnarly(Q1, "", UA, &cfg(1_700_000_000_000, [111, 222, 333], GnarlyVersion::V5_1_2));
+        let token = x_gnarly(
+            Q1,
+            "",
+            UA,
+            &cfg(1_700_000_000_000, [111, 222, 333], GnarlyVersion::V5_1_2),
+        );
         assert_eq!(token, "M5wlq8BujkUaDIjTLqjnPYHtqmcEo2DWiAzWgRrMOmC517p1Rx4RXXTJQbxCF-J254sVkj/GFsWmbreO1ghYvbSBUY1PkHthv/vfIAZbbtQJoBEmCrYDrT-wqTK8WSugrTqsWFtOoPhcufi45twy1h4G2s/MRsMRNU-UAEZpdCq6GzsXr6lPD/0b7kAiXNl9bhBVMTNyQlkzUykqx1DxB7Zd0mrigPKxriNBq354352Q3WkLtqK8lHKP4WRbV12tLuQPJ29bdw0IUbSm9yk1ObBnAENxuzHhSU4smu-slKQD");
     }
 
     #[test]
     fn vetor_v512_com_corpo() {
-        let token = x_gnarly(Q2, "a=1&b=2", UA, &cfg(1_755_000_000_000, [7, 4_000_000_000, 123_456_789], GnarlyVersion::V5_1_2));
+        let token = x_gnarly(
+            Q2,
+            "a=1&b=2",
+            UA,
+            &cfg(
+                1_755_000_000_000,
+                [7, 4_000_000_000, 123_456_789],
+                GnarlyVersion::V5_1_2,
+            ),
+        );
         assert_eq!(token, "Mcqtu-OUiJhS-O7CiDO2LsiN-M4/tHaBy1jY4/926/UsKqhaI7kVUWzEukkNDCcfhh5vhdaInJE6YsNlod6qmXZmZIq5rLFkevNM/0pwsHev6dbWlEBqtcbyog9Xor/JIGj-VFdu5yi/U5Gkv9rNimvnZya7bHt8PE09h8fOFKcHxVsVdf8Zw2SSBdOpupW/IHO6jayeGmavHXXfq7Q4vt/KRdhoHMvrVAunLEP56BGq/wefNTzNKoTSjZp/4zFDpP2AaG4dB47fQNC5dTa/3E7Icqs2cT8AxWaVg1JHQ/e2");
     }
 
     #[test]
     fn vetor_v511() {
-        let token = x_gnarly(Q1, "", UA, &cfg(1_700_000_000_000, [1, 2, 3], GnarlyVersion::V5_1_1));
+        let token = x_gnarly(
+            Q1,
+            "",
+            UA,
+            &cfg(1_700_000_000_000, [1, 2, 3], GnarlyVersion::V5_1_1),
+        );
         assert_eq!(token, "MRqQqUjHgC4tzFFaKiWDHH/9u-ctweScaTey4U3qZE0Z98b4A6tdCu3g1JQqgLcaaFevYgGiNREI7y6n6pllBFXrVnpVwq5vFVzGoGwr9BR97bN8-RXql1bhiiajGRkhWtWiNsetZFcXETAdyMm/u6C/z8k9fudQtJogt8YVWlRlg0wT0LCJ4MVwswDWuPt3OYo5/zCPKp5Km4eTpvqmPjRFo5tx0GZEZoXvIGNGzXKNSJ-7tdYKnZ0VOCHqWse2k15bXsPLS7O/76e2bVNyKUvEUtpfSYdYJ2pLB2d6ZaLS");
     }
 

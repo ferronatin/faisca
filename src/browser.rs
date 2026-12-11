@@ -158,7 +158,10 @@ impl Chrome {
         let (profile, temporary) = match &opts.profile {
             Some(dir) => {
                 std::fs::create_dir_all(dir).map_err(|e| {
-                    err(format!("não consegui criar o perfil {}: {e}", dir.display()))
+                    err(format!(
+                        "não consegui criar o perfil {}: {e}",
+                        dir.display()
+                    ))
                 })?;
                 (dir.clone(), false)
             }
@@ -371,8 +374,7 @@ impl Chrome {
             let nome = c["name"].as_str().unwrap_or("");
             let valor = c["value"].as_str().unwrap_or("");
             let dominio = c["domain"].as_str().unwrap_or("");
-            if nome.is_empty() || valor.is_empty() || !domains.iter().any(|d| dominio.contains(d))
-            {
+            if nome.is_empty() || valor.is_empty() || !domains.iter().any(|d| dominio.contains(d)) {
                 continue;
             }
             match pares.iter_mut().find(|(n, _)| n == nome) {
@@ -423,7 +425,9 @@ pub fn frame_bytes(params: &Value) -> Option<Vec<u8>> {
     match resp.get("opcode").and_then(Value::as_i64)? {
         2 => {
             use base64::Engine;
-            base64::engine::general_purpose::STANDARD.decode(payload).ok()
+            base64::engine::general_purpose::STANDARD
+                .decode(payload)
+                .ok()
         }
         1 => texto_para_bytes(payload),
         _ => None,

@@ -13,5 +13,8 @@ fn main() {
 
     println!("query:    {query}");
     println!("X-Bogus:  {}", x_bogus(query, ua, &XBogusConfig::default()));
-    println!("X-Gnarly: {}", x_gnarly(query, "", ua, &XGnarlyConfig::default()));
+    println!(
+        "X-Gnarly: {}",
+        x_gnarly(query, "", ua, &XGnarlyConfig::default())
+    );
 }
