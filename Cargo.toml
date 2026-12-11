@@ -22,6 +22,8 @@ browser = ["client", "tokio/process", "tokio/io-util", "dep:base64"]
 client = ["dep:tokio", "dep:tokio-tungstenite", "dep:futures-util", "dep:reqwest", "dep:url", "dep:fastrand", "dep:serde_json"]
 # Assinatura local (X-Bogus/X-Gnarly), sem servidor externo.
 native = ["client", "dep:md-5"]
+# Linha de comando `faisca` (os binários prontos das releases usam esta feature).
+cli = ["native", "browser", "tokio/signal"]
 
 [dependencies]
 prost = "0.13"
@@ -47,6 +49,10 @@ futures-util = { version = "0.3", default-features = false, features = ["sink"] 
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+[[bin]]
+name = "faisca"
+required-features = ["cli"]
 
 [[example]]
 name = "basico"

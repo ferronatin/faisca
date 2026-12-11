@@ -27,6 +27,21 @@ async fn main() -> faisca::Result<()> {
 cargo run --release --example basico -- usuario_que_esta_ao_vivo
 ```
 
+## Linha de comando, sem compilar
+
+Para só acompanhar uma live, não precisa de Rust: baixe o executável pronto na página de [Releases](https://github.com/ferronatin/faisca/releases/latest) (`faisca-windows-x64.zip`, `faisca-linux-x64.tar.gz`, `faisca-macos-arm64.tar.gz` ou `faisca-macos-x64.tar.gz`), descompacte e rode no terminal:
+
+```bash
+faisca @usuario                       # eventos legíveis; Ctrl+C para sair
+faisca @usuario --json > eventos.jsonl  # uma linha JSON por evento, para outro programa ler
+faisca @usuario --navegador           # usa o Chrome instalado no lugar da assinatura local
+faisca --ajuda                        # todas as opções
+```
+
+No Windows, abra o PowerShell na pasta descompactada e use `.\faisca.exe @usuario`. O padrão é o modo nativo (assinatura local, sem chave e sem navegador). Cada linha do `--json` tem um campo `tipo` (`presente`, `chat`, `curtida`, `entrou`, `seguiu`, `espectadores`...); nos presentes, some o `delta` para contar sem dobrar.
+
+Com Rust instalado, dá para instalar pelo código também: `cargo install --git https://github.com/ferronatin/faisca --features cli`.
+
 ## Três modos, os três grátis e sem chave
 | Modo | Como usar | Precisa de |
 |---|---|---|

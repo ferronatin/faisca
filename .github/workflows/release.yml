@@ -1,0 +1,81 @@
+name: Release
+# Gera o executável `faisca` pronto para Windows, Linux e macOS sempre que
+# uma tag `v*` é enviada (ex.: `git tag v0.1.0 && git push origin v0.1.0`),
+# e anexa os arquivos à release do GitHub.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: ${{ matrix.target }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            nome: faisca-windows-x64
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            nome: faisca-linux-x64
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            nome: faisca-macos-arm64
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            nome: faisca-macos-x64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      - name: Compilar
+        run: cargo build --release --locked --features cli --bin faisca --target ${{ matrix.target }}
+
+      - name: Empacotar (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force pacote | Out-Null
+          Copy-Item target/${{ matrix.target }}/release/faisca.exe pacote/
+          Copy-Item README.md, LICENSE pacote/
+          Compress-Archive -Path pacote/* -DestinationPath ${{ matrix.nome }}.zip
+
+      - name: Empacotar (Linux e macOS)
+        if: runner.os != 'Windows'
+        run: |
+          mkdir -p pacote
+          cp target/${{ matrix.target }}/release/faisca README.md LICENSE pacote/
+          tar -czf ${{ matrix.nome }}.tar.gz -C pacote .
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.nome }}
+          path: ${{ matrix.nome }}.*
+
+  publicar:
+    needs: build
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/')
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: pacotes
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: pacotes/*
+          generate_release_notes: true
