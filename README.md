@@ -53,13 +53,19 @@ cargo run --release --example navegador -- usuario_que_esta_ao_vivo
 
 O Chrome é encontrado sozinho (Windows, macOS e Linux) ou pela variável `FAISCA_CHROME`. Ele é fechado, e o perfil temporário apagado, quando a conexão termina.
 
-O TikTok costuma mandar um perfil de Chrome recém-criado para a tela de login. Se isso acontecer, aponte `BrowserOptions::profile` para uma pasta fixa — entre no TikTok uma vez nela e as conexões seguintes reaproveitam a sessão (feche o Chrome antes de conectar):
+Em algumas redes o TikTok manda um perfil de Chrome recém-criado para a tela de login (nos testes do projeto, um perfil novo caiu no login numa máquina Windows, enquanto num servidor Linux tanto um perfil novo quanto o temporário conectaram direto). Se isso acontecer, aponte `BrowserOptions::profile` para uma pasta fixa — entre no TikTok uma vez nela e as conexões seguintes reaproveitam a sessão (feche o Chrome antes de conectar):
 
 ```rust
 let opts = BrowserOptions {
     profile: Some("C:/Users/voce/AppData/Local/faisca/perfil".into()),
     ..Default::default()
 };
+```
+
+No exemplo, a pasta vem da variável `FAISCA_PERFIL`:
+
+```bash
+FAISCA_PERFIL=/caminho/do/perfil cargo run --release --example navegador -- usuario_que_esta_ao_vivo
 ```
 
 A mensagem de erro do modo navegador diz quando a página caiu no login, em vez de só "não abriu a conexão".
@@ -221,9 +227,17 @@ O núcleo (`Decoder`, `frame`, `GiftTracker`) não depende de rede. Compile com 
 ## Testes
 
 ```bash
-cargo test                          # simulação aleatória de combos, fuzz e o modo navegador de ponta a ponta com Chrome real
+cargo test --all-features           # simulação aleatória de combos, fuzz, reconexão com queda simulada e o modo navegador de ponta a ponta com Chrome real
 cargo run --release --example bench # velocidade
 ```
+
+Os testes contra uma live de verdade ficam em `tests/ao_vivo.rs` e só rodam com a variável `FAISCA_TEST_USER` (alguém transmitindo agora). O do modo navegador usa também `FAISCA_PERFIL`, se você precisar de um perfil que já entrou no TikTok:
+
+```bash
+FAISCA_TEST_USER=usuario cargo test --all-features --test ao_vivo -- --nocapture
+```
+
+A CI (GitHub Actions, Ubuntu e Windows) roda `cargo fmt --check`, `clippy -D warnings`, os testes com todas as features, os builds sem rede e `cargo doc` com `-D warnings`.
 
 ## Aviso
 
