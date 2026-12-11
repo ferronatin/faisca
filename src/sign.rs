@@ -22,6 +22,11 @@
 //! Se um dia o servidor mudar de ideia, [`NativeConfig::identity`] permite
 //! trocar o valor sem mexer no código.
 //!
+//! Na reconexão o pedido leva o `cursor` da última mensagem. O TikTok
+//! responde só com o que chegou desde então, sem o endereço do WebSocket;
+//! o [`NativeSigner`] completa com um segundo pedido, como o de uma conexão
+//! nova, e entrega os dois lotes juntos.
+//!
 //! Qualquer um dos dois cabe atrás do trait [`Signer`], então dá para plugar
 //! o seu próprio.
 
@@ -38,12 +43,12 @@ mod xgnarly;
 
 #[cfg(feature = "native")]
 pub use native::{NativeConfig, NativeSigner};
+use std::pin::Pin;
+use std::time::Duration;
 #[cfg(feature = "native")]
 pub use xbogus::{x_bogus, x_bogus_with_body, XBogusConfig};
 #[cfg(feature = "native")]
 pub use xgnarly::{x_gnarly, GnarlyVersion, XGnarlyConfig};
-use std::pin::Pin;
-use std::time::Duration;
 
 use bytes::Bytes;
 

@@ -62,3 +62,6 @@ name = "bench"
 [[example]]
 name = "assinatura"
 required-features = ["native"]
+[[example]]
+name = "autoteste"
+required-features = ["native"]

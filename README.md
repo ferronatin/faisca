@@ -94,9 +94,30 @@ O que está aqui, em Rust puro:
 
 ### Por que `identity=anchor`
 
-Um detalhe que custou para descobrir: o `webcast/im/fetch` só devolve o lote inicial com `identity=anchor`. Com `identity=audience` — o valor que o site manda — o TikTok valida a assinatura e responde `403` ou `200` com o corpo vazio. O padrão da Faísca já é `anchor`, e se o pedido falhar ela tenta o outro valor uma vez antes de desistir (dá para fixar manualmente em `NativeConfig::identity`).
+Um detalhe que custou para descobrir: o `webcast/im/fetch` só devolve o lote inicial com `identity=anchor`. Com `identity=audience` — o valor que o site manda — o TikTok valida a assinatura e responde `403` ou `200` com o corpo vazio. O padrão da Faísca já é `anchor`, e se o pedido falhar ela tenta o outro valor uma vez antes de desistir (dá para fixar manualmente em `NativeConfig::identity`). O valor que funcionou fica guardado no assinador (`NativeSigner::current_identity`), então as reconexões seguintes vão direto nele, sem gastar um pedido recusado.
 
-Se você preferir usar uma sessão que já tenha (um navegador aberto no site, por exemplo), é só informar os cookies:
+### Reconexão no modo nativo
+
+Quando o WebSocket cai, a Faísca pede de novo o `im/fetch` com o `cursor` da última mensagem recebida. O TikTok devolve exatamente o que chegou desde aquele ponto, mas **sem** o endereço do WebSocket (`push_server`) e sem os `route_params` que vão na URL dele. Por isso o `NativeSigner` faz em seguida um segundo pedido, igual ao de uma conexão nova, e entrega os dois lotes juntos: primeiro as mensagens perdidas, depois o lote novo, com endereço e parâmetros atuais. O que se repete entre os dois é descartado pelo `msg_id`, e combos abertos antes da queda continuam sendo contados sem dobrar.
+
+### Parecer um navegador comum
+
+A chamada `im/fetch` informa idioma, fuso, plataforma e tela, como o site faz. Os padrões são `pt-BR`, `America/Sao_Paulo`, a plataforma deduzida do user agent (`Win32` para o UA padrão) e 1536 × 864. Dá para trocar em `NativeConfig`:
+
+```rust
+use faisca::NativeConfig;
+
+let config = NativeConfig {
+    language: "en-US".into(),
+    time_zone: "America/New_York".into(),
+    screen: (1920, 1080),
+    browser_platform: None, // deduz do user agent
+    ..NativeConfig::default()
+};
+let live = LiveClient::builder("usuario").native_config(config).build()?;
+```
+
+Se você preferir usar uma sessão que já tenha (um navegador aberto no site, por exemplo), é só informar os cookies. O `msToken` é opcional; quando vem nos cookies, vai também na query, como o site faz:
 
 ```rust
 let mut live = LiveClient::builder("usuario")
@@ -110,6 +131,13 @@ Como os algoritmos são cópias de código ofuscado do site, eles mudam quando o
 
 ```bash
 cargo run --release --example assinatura --features native
+```
+
+Para saber se a assinatura ainda é aceita, sem abrir WebSocket, use o autoteste. Ele pega o `ttwid`, assina e chama o `im/fetch` de uma live pública, e depois repete o caminho da reconexão (com `cursor`). Se o TikTok mudar o SDK, a falha aparece aqui com o status e a mensagem do servidor:
+
+```bash
+cargo run --example autoteste --features native -- usuario_que_esta_ao_vivo
+cargo run --example autoteste --features native -- usuario_que_esta_ao_vivo --audience  # mostra o fallback
 ```
 
 ## Por que a Faísca
