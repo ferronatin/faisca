@@ -94,19 +94,7 @@ O que está aqui, em Rust puro:
 
 ### Por que `identity=anchor`
 
-Um detalhe que custou para descobrir: o `webcast/im/fetch` só devolve o lote inicial com `identity=anchor`. Com `identity=audience` — o valor que o site manda — o TikTok valida a assinatura e responde `200` com o corpo vazio. O padrão da Faísca já é `anchor`, e dá para trocar sem recompilar:
-
-```rust
-use faisca::{LiveClient, NativeConfig};
-
-let mut config = NativeConfig::default();
-config.identity = "audience".into();
-let mut live = LiveClient::builder("usuario")
-    .native_config(config)
-    .build()?
-    .connect()
-    .await?;
-```
+Um detalhe que custou para descobrir: o `webcast/im/fetch` só devolve o lote inicial com `identity=anchor`. Com `identity=audience` — o valor que o site manda — o TikTok valida a assinatura e responde `403` ou `200` com o corpo vazio. O padrão da Faísca já é `anchor`, e se o pedido falhar ela tenta o outro valor uma vez antes de desistir (dá para fixar manualmente em `NativeConfig::identity`).
 
 Se você preferir usar uma sessão que já tenha (um navegador aberto no site, por exemplo), é só informar os cookies:
 

@@ -41,8 +41,10 @@ pub struct NativeConfig {
     /// Identidade pedida em `identity=` no `im/fetch`.
     ///
     /// O valor que entrega o lote inicial hoje é `anchor` (e é o padrão). Com
-    /// `audience` o mesmo pedido volta `200` e sem corpo. O campo existe para
-    /// acompanhar mudanças sem recompilar a constante.
+    /// `audience` o mesmo pedido costuma voltar `403` ou `200` sem corpo. Se o
+    /// valor configurado falhar, a Faísca tenta o outro uma vez antes de
+    /// desistir, então este campo serve mais para acompanhar mudanças do que
+    /// para ajuste manual.
     pub identity: String,
     pub x_bogus: XBogusConfig,
     pub gnarly: XGnarlyConfig,
@@ -188,26 +190,17 @@ impl NativeSigner {
         Ok(header_cookies(response.headers()))
     }
 
-    async fn sign_impl(&self, req: SignRequest<'_>) -> Result<SignedConnection> {
-        let user_agent = req.user_agent;
-        let room_id = match req.room_id {
-            Some(id) => id,
-            None => crate::room::fetch_room_info(req.unique_id, user_agent)
-                .await?
-                .room_id,
-        };
-        let cookies = self.visitor_cookies(user_agent).await?;
-        let ms_token = cookie_value(&cookies, "msToken").unwrap_or_default();
-
-        let cursor = req.cursor.filter(|c| !c.is_empty()).unwrap_or("0");
-        let mut query = fetch_query(
-            room_id,
-            cursor,
-            "0",
-            &ms_token,
-            user_agent,
-            &self.config.identity,
-        );
+    /// Uma chamada ao `im/fetch`: devolve o status e o corpo crus.
+    async fn fetch_batch(
+        &self,
+        room_id: u64,
+        cursor: &str,
+        cookies: &str,
+        user_agent: &str,
+        identity: &str,
+    ) -> Result<(u16, Bytes)> {
+        let ms_token = cookie_value(cookies, "msToken").unwrap_or_default();
+        let mut query = fetch_query(room_id, cursor, "0", &ms_token, user_agent, identity);
         // No formato atual a assinatura cobre a query *sem* X-Bogus nem
         // X-Gnarly; o X-Bogus vai como o literal "1".
         if self.config.x_gnarly || self.config.gnarly.version.is_current() {
@@ -226,7 +219,7 @@ impl NativeSigner {
             .http
             .get(&url)
             .header("User-Agent", user_agent)
-            .header("Cookie", &cookies)
+            .header("Cookie", cookies)
             .header("Referer", "https://www.tiktok.com/")
             .header("Origin", "https://www.tiktok.com")
             .header("Accept", "application/protobuf,application/json")
@@ -238,21 +231,57 @@ impl NativeSigner {
             .await?;
 
         let status = response.status().as_u16();
-        let body: Bytes = response.bytes().await?;
+        Ok((status, response.bytes().await?))
+    }
+
+    async fn sign_impl(&self, req: SignRequest<'_>) -> Result<SignedConnection> {
+        let user_agent = req.user_agent;
+        let room_id = match req.room_id {
+            Some(id) => id,
+            None => crate::room::fetch_room_info(req.unique_id, user_agent)
+                .await?
+                .room_id,
+        };
+        let cursor = req.cursor.filter(|c| !c.is_empty()).unwrap_or("0");
+        let mut cookies = self.visitor_cookies(user_agent).await?;
+
+        let (mut status, mut body) = self
+            .fetch_batch(room_id, cursor, &cookies, user_agent, &self.config.identity)
+            .await?;
+
+        // `ttwid` vencido: descarta o cache e tenta uma vez com cookies novos.
+        if status == 403 && self.config.cookies.is_none() {
+            *self.session.lock().await = None;
+            cookies = self.visitor_cookies(user_agent).await?;
+            (status, body) = self
+                .fetch_batch(room_id, cursor, &cookies, user_agent, &self.config.identity)
+                .await?;
+        }
+
+        // O valor de `identity` que entrega o lote pode mudar; se o pedido
+        // falhou (403 ou 200 vazio), tenta o outro uma vez antes de desistir.
+        let alternativa = outra_identidade(&self.config.identity);
+        if status != 200 || body.is_empty() {
+            let (s2, b2) = self
+                .fetch_batch(room_id, cursor, &cookies, user_agent, alternativa)
+                .await?;
+            if s2 == 200 && !b2.is_empty() {
+                status = s2;
+                body = b2;
+            }
+        }
+
         if status != 200 {
-            return Err(Error::Sign(format!("status {status}: {}", json_message(&body))));
+            return Err(Error::Sign(format!(
+                "o TikTok recusou o pedido (status {status}, identity={}): {}",
+                self.config.identity,
+                json_message(&body)
+            )));
         }
         if body.is_empty() {
-            // Acontece com o `identity` errado: o TikTok aceita a assinatura e
-            // devolve 200 sem corpo. Hoje quem entrega o lote é `anchor`.
-            let sugestao = if self.config.identity == "anchor" {
-                "audience"
-            } else {
-                "anchor"
-            };
             return Err(Error::Sign(format!(
                 "a assinatura foi aceita, mas o TikTok não devolveu o lote inicial \
-                 (identity={}): tente `NativeConfig.identity = \"{sugestao}\"`",
+                 (identity={} e {alternativa}): a live pode ter saído do ar",
                 self.config.identity
             )));
         }
@@ -277,6 +306,15 @@ impl NativeSigner {
 impl Signer for NativeSigner {
     fn sign<'a>(&'a self, req: SignRequest<'a>) -> SignFuture<'a> {
         Box::pin(self.sign_impl(req))
+    }
+}
+
+/// Valor de `identity` a tentar quando o configurado não devolve o lote.
+fn outra_identidade(identity: &str) -> &'static str {
+    if identity == "anchor" {
+        "audience"
+    } else {
+        "anchor"
     }
 }
 
@@ -392,6 +430,13 @@ mod tests {
     #[test]
     fn identidade_padrao_e_anchor() {
         assert_eq!(NativeConfig::default().identity, "anchor");
+    }
+
+    #[test]
+    fn fallback_inverte_a_identidade() {
+        assert_eq!(outra_identidade("anchor"), "audience");
+        assert_eq!(outra_identidade("audience"), "anchor");
+        assert_eq!(outra_identidade("outra"), "anchor");
     }
 
     #[test]

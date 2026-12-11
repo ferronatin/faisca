@@ -705,7 +705,11 @@ async fn connect_browser(
              BrowserOptions {{ headless: false, .. }} para ver a página"
         )));
     }
-    espera.map_err(|_| Error::Timeout("conexão da live"))??;
+    // O timeout já foi tratado acima; aqui só resta o resultado do laço.
+    match espera {
+        Ok(resultado) => resultado?,
+        Err(_) => unreachable!("timeout tratado acima"),
+    }
 
     let (tx, rx) = mpsc::channel(cfg.channel_capacity);
     let (stop_tx, mut stop) = watch::channel(false);

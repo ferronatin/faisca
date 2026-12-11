@@ -5,8 +5,14 @@ edition = "2021"
 rust-version = "1.75"
 description = "Biblioteca extremamente rápida para eventos do TikTok LIVE (presentes, chat, likes) com contagem exata de combos."
 license = "MIT"
+repository = "https://github.com/ferronatin/faisca"
+documentation = "https://docs.rs/faisca"
+readme = "README.md"
 keywords = ["tiktok", "tiktok-live", "webcast", "gifts", "livestream"]
 categories = ["api-bindings", "network-programming"]
+
+[package.metadata.docs.rs]
+all-features = true
 
 [features]
 default = ["client", "browser"]
