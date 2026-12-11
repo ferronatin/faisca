@@ -180,7 +180,12 @@ async fn servidor(listener: TcpListener) {
             ws.send(WsMessage::Binary(f.into())).await.unwrap();
         }
         if conexao == 1 {
-            // Queda brusca: some sem frame de fechamento.
+            // Queda brusca: some sem frame de fechamento. Antes, dá tempo de o
+            // cliente ler o frame: no Windows, fechar o socket com dados ainda
+            // não lidos do outro lado descarta esses dados (RST), e o cursor
+            // `c-1` nunca chegaria.
+            ws.flush().await.unwrap();
+            tokio::time::sleep(Duration::from_millis(500)).await;
             drop(ws);
         } else {
             // Mantém aberta até o cliente ir embora.
